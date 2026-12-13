@@ -173,6 +173,115 @@ describe("Tebex storefront and basket flows", () => {
     }
   });
 
+  test("omits ip_address from createBasket for local loopback IPs", async () => {
+    let capturedBody: Record<string, unknown> | undefined;
+    process.env.TEBEX_PUBLIC_TOKEN = "test-public-token";
+    process.env.TEBEX_PRIVATE_KEY = "test-private-key";
+    globalThis.fetch = (_input, init) => {
+      if (typeof init?.body !== "string") throw new Error("Expected a JSON request body.");
+      capturedBody = JSON.parse(init.body) as Record<string, unknown>;
+      return Promise.resolve(Response.json({ data: basketFixture({ links: [] }) }));
+    };
+
+    await createBasket({ ipAddress: "127.0.0.1", origin: basketContext.origin }, "Notch");
+    assert.ok(capturedBody);
+    assert.equal("ip_address" in capturedBody, false);
+  });
+
+  test("fetches and caches storefront tax pricing per shopper IP", async () => {
+    const requestedUrls: string[] = [];
+    process.env.TEBEX_PUBLIC_TOKEN = "test-public-token";
+    process.env.TEBEX_PRIVATE_KEY = "test-private-key";
+
+    globalThis.fetch = (input, init) => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith("/sidebar")) {
+        return Promise.resolve(Response.json({ data: [] }));
+      }
+      requestedUrls.push(parsed.search);
+
+      const authHeader = new Headers(init?.headers).get("Authorization");
+      const ipParam = parsed.searchParams.get("ipAddress");
+      if (ipParam) {
+        assert.equal(
+          authHeader,
+          `Basic ${Buffer.from("test-public-token:test-private-key").toString("base64")}`,
+        );
+      }
+
+      const salesTax = ipParam === "85.76.0.1" ? 2.55 : 0;
+      return Promise.resolve(
+        Response.json({
+          data: [
+            {
+              id: 1,
+              name: "Ranks",
+              slug: "ranks",
+              description: "",
+              packages: [
+                {
+                  id: 10,
+                  name: "VIP",
+                  description: "",
+                  disable_gifting: false,
+                  disable_quantity: true,
+                  currency: "EUR",
+                  base_price: 10,
+                  sales_tax: salesTax,
+                  total_price: 10 + salesTax,
+                  discount: 0,
+                  image: null,
+                },
+              ],
+            },
+          ],
+        }),
+      );
+    };
+
+    const fiStorefront = await getStorefront("85.76.0.1");
+    const fiCached = await getStorefront("85.76.0.1");
+    const usStorefront = await getStorefront("54.239.28.85");
+    const localStorefront = await getStorefront("127.0.0.1");
+
+    assert.equal(fiStorefront.categories[0]?.packages?.[0]?.total_price, 12.55);
+    assert.equal(fiCached.categories[0]?.packages?.[0]?.total_price, 12.55);
+    assert.equal(usStorefront.categories[0]?.packages?.[0]?.total_price, 10);
+    assert.equal(localStorefront.categories[0]?.packages?.[0]?.total_price, 10);
+    assert.deepEqual(requestedUrls, [
+      "?includePackages=1&ipAddress=85.76.0.1",
+      "?includePackages=1&ipAddress=54.239.28.85",
+      "?includePackages=1",
+    ]);
+  });
+
+  test("falls back to default storefront categories if Tebex rejects ipAddress", async () => {
+    const requestedUrls: string[] = [];
+    process.env.TEBEX_PUBLIC_TOKEN = "test-public-token";
+    process.env.TEBEX_PRIVATE_KEY = "test-private-key";
+
+    globalThis.fetch = (input) => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith("/sidebar")) {
+        return Promise.resolve(Response.json({ data: [] }));
+      }
+      requestedUrls.push(parsed.search);
+      if (parsed.searchParams.has("ipAddress")) {
+        return Promise.resolve(Response.json({ detail: "Unsupported" }, { status: 422 }));
+      }
+      return Promise.resolve(Response.json({ data: [] }));
+    };
+
+    const storefront = await getStorefront("85.76.0.1");
+    assert.deepEqual(storefront.categories, []);
+    assert.deepEqual(requestedUrls, [
+      "?includePackages=1&ipAddress=85.76.0.1",
+      "?includePackages=1",
+    ]);
+  });
+
   test("skips unsupported sidebar modules and finds currency across categories", async () => {
     process.env.TEBEX_PUBLIC_TOKEN = "test-public-token";
     globalThis.fetch = (input) => {

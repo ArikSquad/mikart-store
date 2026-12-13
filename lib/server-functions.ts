@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { createServerFn } from "@tanstack/react-start";
 import {
   getCookie,
@@ -90,12 +91,30 @@ function getRequestOrigin(): string | undefined {
   }
 }
 
+function normalizeSingleIp(value: string | null | undefined): string | undefined {
+  const first = value?.split(",", 1)[0]?.trim();
+  if (!first) return undefined;
+
+  const unwrapped = first.startsWith("::ffff:") ? first.slice(7) : first;
+  if (isIP(unwrapped) === 4) return unwrapped;
+  return isIP(first) !== 0 ? first : undefined;
+}
+
+function getShopperIpAddress(): string | undefined {
+  if (process.env.VERCEL === "1") {
+    const headers = getRequest().headers;
+    return (
+      normalizeSingleIp(headers.get("x-vercel-forwarded-for")) ??
+      normalizeSingleIp(headers.get("x-real-ip")) ??
+      normalizeSingleIp(getRequestIP({ xForwardedFor: true }))
+    );
+  }
+
+  return normalizeSingleIp(getRequestIP());
+}
+
 function getBasketRequestContext() {
-  const ipAddress =
-    process.env.VERCEL === "1"
-      ? getRequest().headers.get("x-vercel-forwarded-for")?.trim()
-      : getRequestIP();
-  return { ipAddress, origin: getRequestOrigin() };
+  return { ipAddress: getShopperIpAddress(), origin: getRequestOrigin() };
 }
 
 async function runCartMutation<T>(work: () => Promise<T>, fallbackMessage: string): Promise<T> {
@@ -109,7 +128,10 @@ async function runCartMutation<T>(work: () => Promise<T>, fallbackMessage: strin
   }
 }
 
-export const getStorefrontServer = createServerFn({ method: "GET" }).handler(getStorefront);
+export const getStorefrontServer = createServerFn({ method: "GET" }).handler(() => {
+  setResponseHeader("Cache-Control", "private, no-store");
+  return getStorefront(getShopperIpAddress());
+});
 
 export const getRankQuotesServer = createServerFn({ method: "POST" })
   .validator(minecraftUsernameSchema)

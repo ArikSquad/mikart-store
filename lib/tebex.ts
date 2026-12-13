@@ -24,6 +24,8 @@ const DEFAULT_SITE_ORIGIN = "http://localhost:3000";
 const TEBEX_REQUEST_TIMEOUT_MS = 10_000;
 const EXTERNAL_REQUEST_TIMEOUT_MS = 5_000;
 const STOREFRONT_CACHE_TTL_MS = 60_000;
+const MAX_STOREFRONT_CACHE_ENTRIES = 200;
+const DEFAULT_STOREFRONT_CACHE_KEY = "__default__";
 
 const tebexErrorDetailsSchema = z.looseObject({
   title: z.unknown().optional(),
@@ -64,8 +66,8 @@ const DISCOUNT_ENDPOINTS: Record<DiscountKind, string> = {
   creator: "creator-codes",
 };
 
-let storefrontCache: { data: Storefront; expiresAt: number } | null = null;
-let storefrontRequest: Promise<Storefront> | null = null;
+const storefrontCache = new Map<string, { data: Storefront; expiresAt: number }>();
+const storefrontRequests = new Map<string, Promise<Storefront>>();
 
 export class TebexError extends Error {
   constructor(
@@ -78,8 +80,8 @@ export class TebexError extends Error {
 }
 
 export function clearStorefrontCache(): void {
-  storefrontCache = null;
-  storefrontRequest = null;
+  storefrontCache.clear();
+  storefrontRequests.clear();
 }
 
 export function isMissingBasket(error: unknown): error is TebexError {
@@ -106,6 +108,45 @@ function getTebexToken(): string {
     throw new TebexError(500, "The store is not configured for payments.");
   }
   return token;
+}
+
+function getPrivateKey(): string | undefined {
+  return process.env.TEBEX_PRIVATE_KEY?.trim() || undefined;
+}
+
+function createBasicAuthHeader(privateKey: string): string {
+  const credentials = Buffer.from(`${getTebexToken()}:${privateKey}`, "utf8").toString("base64");
+  return `Basic ${credentials}`;
+}
+
+function isRoutablePublicIp(ipAddress: string | undefined): ipAddress is string {
+  if (!ipAddress) return false;
+  const version = isIP(ipAddress);
+  if (version === 4) {
+    const [a = 0, b = 0] = ipAddress.split(".").map((part) => Number(part));
+    if (a === 0 || a === 10 || a === 127) return false;
+    if (a === 100 && b >= 64 && b <= 127) return false;
+    if (a === 169 && b === 254) return false;
+    if (a === 172 && b >= 16 && b <= 31) return false;
+    if (a === 192 && b === 168) return false;
+    return true;
+  }
+
+  if (version === 6) {
+    const lower = ipAddress.toLowerCase();
+    if (lower.startsWith("::ffff:")) {
+      return isRoutablePublicIp(lower.slice(7));
+    }
+    if (/^[:0]+1?$/.test(lower)) return false;
+    const firstSegment = lower.split(":", 1)[0];
+    if (!firstSegment) return false;
+    const firstWord = Number.parseInt(firstSegment, 16);
+    if ((firstWord & 0xfe00) === 0xfc00) return false;
+    if ((firstWord & 0xffc0) === 0xfe80) return false;
+    return true;
+  }
+
+  return false;
 }
 
 function sanitizeTebexPath(path: string): string {
@@ -357,27 +398,74 @@ export function parseBasketResponse(body: unknown, endpoint = "basket"): Basket 
   return result.data;
 }
 
-export async function getStorefront(): Promise<Storefront> {
-  if (storefrontCache && storefrontCache.expiresAt > Date.now()) {
-    return storefrontCache.data;
+function setStorefrontCache(key: string, data: Storefront): void {
+  const now = Date.now();
+  if (storefrontCache.size >= MAX_STOREFRONT_CACHE_ENTRIES) {
+    for (const [entryKey, entry] of storefrontCache) {
+      if (entry.expiresAt <= now) storefrontCache.delete(entryKey);
+    }
   }
-  if (storefrontRequest) return storefrontRequest;
+  if (storefrontCache.size >= MAX_STOREFRONT_CACHE_ENTRIES) {
+    const oldestKey = storefrontCache.keys().next().value;
+    if (oldestKey !== undefined) storefrontCache.delete(oldestKey);
+  }
+  storefrontCache.set(key, { data, expiresAt: now + STOREFRONT_CACHE_TTL_MS });
+}
 
-  const request = loadStorefront()
+export async function getStorefront(ipAddress?: string): Promise<Storefront> {
+  const privateKey = getPrivateKey();
+  const shopperIp = privateKey && isRoutablePublicIp(ipAddress) ? ipAddress : undefined;
+  const cacheKey = shopperIp ?? DEFAULT_STOREFRONT_CACHE_KEY;
+
+  const cached = storefrontCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+  if (cached) {
+    storefrontCache.delete(cacheKey);
+  }
+
+  const pending = storefrontRequests.get(cacheKey);
+  if (pending) return pending;
+
+  const request = loadStorefront(shopperIp, privateKey)
     .then((data) => {
-      storefrontCache = { data, expiresAt: Date.now() + STOREFRONT_CACHE_TTL_MS };
+      setStorefrontCache(cacheKey, data);
       return data;
     })
     .finally(() => {
-      storefrontRequest = null;
+      storefrontRequests.delete(cacheKey);
     });
-  storefrontRequest = request;
+  storefrontRequests.set(cacheKey, request);
   return request;
 }
 
-async function loadStorefront(): Promise<Storefront> {
+async function fetchStorefrontCategories(
+  shopperIp?: string,
+  privateKey?: string,
+): Promise<unknown> {
+  if (shopperIp && privateKey) {
+    try {
+      return await tebexFetch(
+        accountPath(`/categories?includePackages=1&ipAddress=${encodeURIComponent(shopperIp)}`),
+        { headers: { Authorization: createBasicAuthHeader(privateKey) } },
+      );
+    } catch (error) {
+      if (!(error instanceof TebexError) || error.status < 400 || error.status >= 500) {
+        throw error;
+      }
+      console.warn("[tebex] Storefront IP pricing request rejected, using default pricing", {
+        status: error.status,
+      });
+    }
+  }
+
+  return tebexFetch(accountPath("/categories?includePackages=1"));
+}
+
+async function loadStorefront(shopperIp?: string, privateKey?: string): Promise<Storefront> {
   const [categoriesBody, sidebarBody] = await Promise.all([
-    tebexFetch(accountPath("/categories?includePackages=1")),
+    fetchStorefrontCategories(shopperIp, privateKey),
     tebexFetch(accountPath("/sidebar")),
   ]);
 
@@ -433,7 +521,7 @@ export async function createBasket(
   { ipAddress, origin }: BasketRequestContext,
   username?: string,
 ): Promise<Basket> {
-  const privateKey = process.env.TEBEX_PRIVATE_KEY?.trim();
+  const privateKey = getPrivateKey();
   if (!privateKey) {
     console.error("[tebex] Missing TEBEX_PRIVATE_KEY");
     throw new TebexError(500, "The store is not configured for payments.");
@@ -444,18 +532,16 @@ export async function createBasket(
 
   const siteOrigin = resolveSiteOrigin(origin);
   const normalizedUsername = normalizeString(username);
-  const token = getTebexToken();
-  const credentials = Buffer.from(`${token}:${privateKey}`, "utf8").toString("base64");
 
   const result = await tebexFetch(accountPath("/baskets"), {
     method: "POST",
-    headers: { Authorization: `Basic ${credentials}` },
+    headers: { Authorization: createBasicAuthHeader(privateKey) },
     redirect: "error",
     body: JSON.stringify({
       complete_url: `${siteOrigin}/thank-you`,
       cancel_url: siteOrigin,
       complete_auto_redirect: true,
-      ip_address: ipAddress,
+      ...(isRoutablePublicIp(ipAddress) ? { ip_address: ipAddress } : {}),
       ...(normalizedUsername ? { username: normalizedUsername } : {}),
     }),
   });
@@ -558,7 +644,7 @@ export async function getRankQuotes(
   username: string,
   context: BasketRequestContext,
 ): Promise<Record<number, PackageQuote>> {
-  const { categories } = await getStorefront();
+  const { categories } = await getStorefront(context.ipAddress);
   const ranks = categories.find((category) => getCategorySlug(category) === "ranks");
   const rankPackages = ranks?.packages ?? [];
   if (rankPackages.length === 0) return {};
@@ -630,8 +716,13 @@ export async function addPackage(
     ? Boolean(basket.username && sameMinecraftUsername(basket.username, normalizedUsername))
     : !basket.username;
 
+  const isEmptyStaleBasket =
+    basket.packages.length === 0 &&
+    isRoutablePublicIp(context.ipAddress) &&
+    basket.ip !== context.ipAddress;
+
   const activeBasket =
-    basket.ident && basketMatchesUsername
+    basket.ident && basketMatchesUsername && !isEmptyStaleBasket
       ? basket
       : await createBasket(context, normalizedUsername || undefined);
 
