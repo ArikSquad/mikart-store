@@ -27,7 +27,12 @@ export const Route = createRootRoute({
         content: "Webstore for MikArt Europe's Minecraft Server.",
       },
     ],
-    links: [{ rel: "stylesheet", href: styles }],
+    links: [
+      { rel: "stylesheet", href: styles },
+      { rel: "icon", href: "/favicon.ico", sizes: "any" },
+      { rel: "icon", type: "image/png", sizes: "32x32", href: "/favicon-32x32.png" },
+      { rel: "apple-touch-icon", sizes: "180x180", href: "/apple-touch-icon.png" },
+    ],
   }),
   component: RootComponent,
   notFoundComponent: NotFound,
