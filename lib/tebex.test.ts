@@ -3,6 +3,7 @@ import { afterEach, describe, test } from "node:test";
 import {
   clearStorefrontCache,
   createBasket,
+  estimateBasketSalesTax,
   getRankQuotes,
   getStorefront,
   parseBasketResponse,
@@ -450,5 +451,150 @@ describe("Tebex storefront and basket flows", () => {
         .message,
       "Fallback",
     );
+  });
+
+  test("estimates basket sales tax from catalog pricing when Tebex omits basket tax", () => {
+    const categories = [
+      {
+        id: 1,
+        name: "Ranks",
+        description: "",
+        slug: "ranks",
+        packages: [
+          {
+            id: 10,
+            name: "VIP Rank",
+            description: "",
+            disable_gifting: false,
+            disable_quantity: true,
+            currency: "EUR",
+            base_price: 2.69,
+            sales_tax: 0.69,
+            total_price: 3.38,
+            discount: 0,
+            image: null,
+          },
+        ],
+      },
+    ];
+
+    const exactBasket = parseBasketResponse({
+      data: basketFixture({
+        base_price: 2.69,
+        sales_tax: 0,
+        total_price: 2.69,
+        packages: [
+          {
+            id: 10,
+            name: "VIP Rank",
+            description: "",
+            in_basket: { quantity: 1, price: 2.69 },
+          },
+        ],
+      }),
+    });
+    const estimatedExact = estimateBasketSalesTax(exactBasket, categories);
+    assert.equal(estimatedExact.sales_tax, 0.69);
+    assert.equal(estimatedExact.total_price, 3.38);
+
+    const proratedBasket = parseBasketResponse({
+      data: basketFixture({
+        base_price: 10,
+        sales_tax: 0,
+        total_price: 10,
+        packages: [
+          {
+            id: 10,
+            name: "VIP Rank",
+            description: "",
+            in_basket: { quantity: 1, price: 10 },
+          },
+        ],
+      }),
+    });
+    const estimatedProrated = estimateBasketSalesTax(proratedBasket, categories);
+    assert.equal(estimatedProrated.sales_tax, 2.57);
+    assert.equal(estimatedProrated.total_price, 12.57);
+
+    const authoritativeBasket = parseBasketResponse({
+      data: basketFixture({
+        base_price: 2.69,
+        sales_tax: 0.5,
+        total_price: 3.19,
+        packages: [
+          {
+            id: 10,
+            name: "VIP Rank",
+            description: "",
+            in_basket: { quantity: 1, price: 2.69 },
+          },
+        ],
+      }),
+    });
+    assert.deepEqual(estimateBasketSalesTax(authoritativeBasket, categories), authoritativeBasket);
+  });
+
+  test("estimates rank quote totals when Tebex omits sales_tax in basket quotes", async () => {
+    process.env.TEBEX_PUBLIC_TOKEN = "test-public-token";
+    process.env.TEBEX_PRIVATE_KEY = "test-private-key";
+    globalThis.fetch = (input) => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+      const path = new URL(url).pathname;
+      if (path.endsWith("/categories")) {
+        return Promise.resolve(
+          Response.json({
+            data: [
+              {
+                id: 1,
+                name: "Ranks",
+                slug: "ranks",
+                description: "",
+                packages: [
+                  {
+                    id: 10,
+                    name: "VIP",
+                    description: "",
+                    image: null,
+                    base_price: 2.69,
+                    sales_tax: 0.69,
+                    total_price: 3.38,
+                    currency: "EUR",
+                    discount: 0,
+                    disable_gifting: false,
+                    disable_quantity: true,
+                  },
+                ],
+              },
+            ],
+          }),
+        );
+      }
+      if (path.endsWith("/sidebar")) return Promise.resolve(Response.json({ data: [] }));
+      if (path.endsWith("/baskets")) {
+        return Promise.resolve(Response.json({ data: basketFixture({ ident: "quote-1" }) }));
+      }
+
+      return Promise.resolve(
+        Response.json({
+          data: basketFixture({
+            base_price: 2.69,
+            sales_tax: 0,
+            total_price: 2.69,
+            packages: [
+              {
+                id: 10,
+                name: "VIP",
+                description: "",
+                in_basket: { quantity: 1, price: 2.69 },
+              },
+            ],
+          }),
+        }),
+      );
+    };
+
+    assert.deepEqual(await getRankQuotes("Notch", basketContext), {
+      10: { available: true, price: 2.69, total: 3.38, currency: "EUR" },
+    });
   });
 });

@@ -9,7 +9,14 @@ import {
 import { SERVER_HOST } from "@/lib/constants";
 import { parseJsonObject, type JsonObject } from "@/lib/json";
 import { basketSchema, categorySchema, moduleSchema } from "@/lib/schemas";
-import type { Basket, MinecraftServerStatus, PackageQuote, Storefront } from "@/lib/types";
+import type {
+  Basket,
+  Category,
+  MinecraftServerStatus,
+  Package,
+  PackageQuote,
+  Storefront,
+} from "@/lib/types";
 import { getCategorySlug } from "@/lib/utils";
 import {
   isSafeHttpUrl,
@@ -640,6 +647,100 @@ function isPackageUnavailable(error: unknown): boolean {
   );
 }
 
+function roundMoney(amount: number): number {
+  return Math.round((amount + Number.EPSILON) * 100) / 100;
+}
+
+function getCatalogPackageTaxInfo(pkg: Package): { unitPrice: number; unitTax: number } {
+  const discounted = Math.max(0, roundMoney(pkg.base_price - pkg.discount));
+  const unitPrice =
+    Number.isFinite(pkg.discount) && pkg.discount > 0 && discounted < pkg.base_price
+      ? discounted
+      : pkg.base_price;
+  const unitTax =
+    pkg.sales_tax !== undefined && pkg.sales_tax > 0
+      ? pkg.sales_tax
+      : pkg.total_price > unitPrice
+        ? roundMoney(pkg.total_price - unitPrice)
+        : 0;
+  return { unitPrice, unitTax };
+}
+
+/**
+ * Estimates basket sales tax from the shopper's IP-localized storefront catalog when
+ * Tebex's basket API omits pre-checkout tax (`sales_tax === 0`).
+ */
+export function estimateBasketSalesTax(basket: Basket, categories: Category[]): Basket {
+  if (
+    !basket.ident ||
+    basket.packages.length === 0 ||
+    basket.sales_tax > 0 ||
+    basket.base_price <= 0
+  ) {
+    return basket;
+  }
+
+  const packageTaxById = new Map<number, { unitPrice: number; unitTax: number }>();
+  let taxableBaseSum = 0;
+  let taxSum = 0;
+
+  for (const category of categories) {
+    for (const pkg of category.packages ?? []) {
+      if (pkg.currency !== basket.currency) continue;
+      const info = getCatalogPackageTaxInfo(pkg);
+      packageTaxById.set(pkg.id, info);
+      if (info.unitPrice > 0 && info.unitTax > 0) {
+        taxableBaseSum += info.unitPrice;
+        taxSum += info.unitTax;
+      }
+    }
+  }
+
+  if (taxableBaseSum <= 0 || taxSum <= 0) return basket;
+
+  const canUseExactCatalogTax =
+    basket.coupons.length === 0 &&
+    basket.packages.every((line) => {
+      const info = packageTaxById.get(line.id);
+      return info !== undefined && Math.abs(line.in_basket.price - info.unitPrice) < 0.005;
+    });
+
+  const estimatedTax = canUseExactCatalogTax
+    ? roundMoney(
+        basket.packages.reduce((sum, line) => {
+          const info = packageTaxById.get(line.id);
+          return sum + (info?.unitTax ?? 0) * line.in_basket.quantity;
+        }, 0),
+      )
+    : roundMoney(basket.base_price * (taxSum / taxableBaseSum));
+
+  if (estimatedTax <= 0) return basket;
+
+  return {
+    ...basket,
+    sales_tax: estimatedTax,
+    total_price: roundMoney(basket.total_price + estimatedTax),
+  };
+}
+
+export async function applyEstimatedBasketTax(basket: Basket, ipAddress?: string): Promise<Basket> {
+  if (
+    !basket.ident ||
+    basket.packages.length === 0 ||
+    basket.sales_tax > 0 ||
+    basket.base_price <= 0
+  ) {
+    return basket;
+  }
+
+  try {
+    const { categories } = await getStorefront(ipAddress);
+    return estimateBasketSalesTax(basket, categories);
+  } catch {
+    return basket;
+  }
+}
+
 export async function getRankQuotes(
   username: string,
   context: BasketRequestContext,
@@ -665,7 +766,10 @@ export async function getRankQuotes(
           return;
         }
 
-        const quote = parseBasketResponse(response, "quote-package");
+        const quote = estimateBasketSalesTax(
+          parseBasketResponse(response, "quote-package"),
+          categories,
+        );
         const line = quote.packages.find((item) => item.id === id);
         if (line) {
           quotes[id] = {

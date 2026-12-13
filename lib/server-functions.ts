@@ -13,6 +13,7 @@ import { BASKET_COOKIE, USERNAME_COOKIE } from "@/lib/constants";
 import {
   addPackage,
   applyDiscount,
+  applyEstimatedBasketTax,
   getBasket,
   getBasketAuth,
   getMinecraftServerStatus,
@@ -160,7 +161,7 @@ export const getCartServer = createServerFn({ method: "GET" }).handler(async () 
       return createEmptyBasket();
     }
 
-    return cart;
+    return await applyEstimatedBasketTax(cart, getShopperIpAddress());
   } catch (error) {
     console.error("[cart] getCartServer failed", {
       message: error instanceof Error ? error.message : "Unknown cart error",
@@ -198,7 +199,7 @@ export const addCartItemServer = createServerFn({ method: "POST" })
       setCookie(BASKET_COOKIE, cart.ident, cookieOptions(BASKET_COOKIE_MAX_AGE_SECONDS, true));
     }
     setCookie(USERNAME_COOKIE, username, cookieOptions(USERNAME_COOKIE_MAX_AGE_SECONDS, false));
-    return cart;
+    return await applyEstimatedBasketTax(cart, getShopperIpAddress());
   });
 
 export const updateCartItemServer = createServerFn({ method: "POST" })
@@ -211,7 +212,7 @@ export const updateCartItemServer = createServerFn({ method: "POST" })
         data.quantity,
       );
       if (!cart.ident) clearBasketCookie();
-      return cart;
+      return await applyEstimatedBasketTax(cart, getShopperIpAddress());
     }, "Unable to update quantity. Please try again."),
   );
 
@@ -221,17 +222,17 @@ export const removeCartItemServer = createServerFn({ method: "POST" })
     runCartMutation(async () => {
       const cart = await removePackage(getCookie(BASKET_COOKIE), data.packageId);
       if (!cart.ident) clearBasketCookie();
-      return cart;
+      return await applyEstimatedBasketTax(cart, getShopperIpAddress());
     }, "Unable to remove this item. Please try again."),
   );
 
 export const applyCartDiscountServer = createServerFn({ method: "POST" })
   .validator(applyDiscountSchema)
   .handler(({ data }) =>
-    runCartMutation(
-      () => applyDiscount(getCookie(BASKET_COOKIE), data.kind, data.code),
-      "Unable to apply that code. Please check it and try again.",
-    ),
+    runCartMutation(async () => {
+      const cart = await applyDiscount(getCookie(BASKET_COOKIE), data.kind, data.code);
+      return await applyEstimatedBasketTax(cart, getShopperIpAddress());
+    }, "Unable to apply that code. Please check it and try again."),
   );
 
 export const removeCartDiscountServer = createServerFn({ method: "POST" })
@@ -240,7 +241,7 @@ export const removeCartDiscountServer = createServerFn({ method: "POST" })
     runCartMutation(async () => {
       const cart = await removeDiscount(getCookie(BASKET_COOKIE), data.kind, data.code);
       if (!cart.ident) clearBasketCookie();
-      return cart;
+      return await applyEstimatedBasketTax(cart, getShopperIpAddress());
     }, "Unable to remove that code. Please try again."),
   );
 

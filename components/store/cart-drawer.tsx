@@ -355,7 +355,7 @@ export function CartDrawer() {
               Checkout
             </Button>
             <p className="mt-3 text-xs text-[#858b9d]">
-              Sales are final and non-refundable. Sales tax may not propagate before checkout.
+              Sales are final and non-refundable. Estimated sales tax is confirmed at checkout.
             </p>
           </motion.aside>
         </motion.div>
