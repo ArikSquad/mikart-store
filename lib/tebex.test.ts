@@ -15,12 +15,16 @@ import {
 
 const originalFetch = globalThis.fetch;
 const originalToken = process.env.TEBEX_PUBLIC_TOKEN;
+const originalPrivateKey = process.env.TEBEX_PRIVATE_KEY;
+const basketContext = { ipAddress: "2001:db8::1", origin: "https://store.example.com" };
 
 function restoreEnv(): void {
   clearStorefrontCache();
   globalThis.fetch = originalFetch;
   if (originalToken === undefined) delete process.env.TEBEX_PUBLIC_TOKEN;
   else process.env.TEBEX_PUBLIC_TOKEN = originalToken;
+  if (originalPrivateKey === undefined) delete process.env.TEBEX_PRIVATE_KEY;
+  else process.env.TEBEX_PRIVATE_KEY = originalPrivateKey;
 }
 
 afterEach(restoreEnv);
@@ -125,11 +129,16 @@ describe("Tebex basket response parsing", () => {
 });
 
 describe("Tebex storefront and basket flows", () => {
-  test("does not send an IP address through the public Headless API", async () => {
+  test("creates a basket with the shopper IP and Headless Basic Auth", async () => {
     const captured = { url: "", body: undefined as Record<string, unknown> | undefined };
 
     process.env.TEBEX_PUBLIC_TOKEN = "test-public-token";
+    process.env.TEBEX_PRIVATE_KEY = "test-private-key";
     globalThis.fetch = (input, init) => {
+      assert.equal(
+        new Headers(init?.headers).get("Authorization"),
+        `Basic ${Buffer.from("test-public-token:test-private-key").toString("base64")}`,
+      );
       captured.url =
         input instanceof Request ? input.url : input instanceof URL ? input.href : input;
       if (typeof init?.body !== "string") throw new Error("Expected a JSON request body.");
@@ -142,14 +151,26 @@ describe("Tebex storefront and basket flows", () => {
       );
     };
 
-    const basket = await createBasket("Notch");
+    const basket = await createBasket(basketContext, "Notch");
 
     assert.equal(basket.ident, "basket-1");
     assert.equal(captured.url, "https://headless.tebex.io/api/accounts/test-public-token/baskets");
     const requestBody = captured.body;
     assert.ok(requestBody);
     assert.equal(requestBody.username, "Notch");
-    assert.equal("ip_address" in requestBody, false);
+    assert.equal(requestBody.ip_address, basketContext.ipAddress);
+  });
+
+  test("identifies missing configuration and refuses to create a basket without an IP", async () => {
+    globalThis.fetch = () => assert.fail("Invalid configuration should not send a request");
+    delete process.env.TEBEX_PRIVATE_KEY;
+
+    await assert.rejects(createBasket(basketContext, "Notch"), { status: 500 });
+
+    process.env.TEBEX_PRIVATE_KEY = "test-private-key";
+    for (const ipAddress of [undefined, "192.0.2.1, 192.0.2.2"]) {
+      await assert.rejects(createBasket({ ...basketContext, ipAddress }, "Notch"), { status: 400 });
+    }
   });
 
   test("skips unsupported sidebar modules and finds currency across categories", async () => {
@@ -219,6 +240,7 @@ describe("Tebex storefront and basket flows", () => {
     let basketsCreated = 0;
 
     process.env.TEBEX_PUBLIC_TOKEN = "test-public-token";
+    process.env.TEBEX_PRIVATE_KEY = "test-private-key";
     globalThis.fetch = (input, init) => {
       const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
       const path = new URL(url).pathname;
@@ -234,6 +256,7 @@ describe("Tebex storefront and basket flows", () => {
       const payload = JSON.parse(init.body) as Record<string, unknown>;
       if (path.endsWith("/baskets")) {
         assert.equal(payload.username, "Notch");
+        assert.equal(payload.ip_address, basketContext.ipAddress);
         return Promise.resolve(
           Response.json({ data: basketFixture({ ident: `quote-${++basketsCreated}` }) }),
         );
@@ -264,7 +287,7 @@ describe("Tebex storefront and basket flows", () => {
       );
     };
 
-    assert.deepEqual(await getRankQuotes("Notch"), {
+    assert.deepEqual(await getRankQuotes("Notch", basketContext), {
       10: { available: true, price: 3, total: 3.6, currency: "EUR" },
       11: { available: false },
     });

@@ -1,5 +1,11 @@
 import { createServerFn } from "@tanstack/react-start";
-import { getCookie, getRequest, setCookie, setResponseHeader } from "@tanstack/react-start/server";
+import {
+  getCookie,
+  getRequest,
+  getRequestIP,
+  setCookie,
+  setResponseHeader,
+} from "@tanstack/react-start/server";
 import { z } from "zod";
 import { createEmptyBasket, DISCOUNT_KINDS, MAX_CART_QUANTITY } from "@/lib/cart";
 import { BASKET_COOKIE, USERNAME_COOKIE } from "@/lib/constants";
@@ -84,6 +90,14 @@ function getRequestOrigin(): string | undefined {
   }
 }
 
+function getBasketRequestContext() {
+  const ipAddress =
+    process.env.VERCEL === "1"
+      ? getRequest().headers.get("x-vercel-forwarded-for")?.trim()
+      : getRequestIP();
+  return { ipAddress, origin: getRequestOrigin() };
+}
+
 async function runCartMutation<T>(work: () => Promise<T>, fallbackMessage: string): Promise<T> {
   try {
     return await work();
@@ -101,7 +115,7 @@ export const getRankQuotesServer = createServerFn({ method: "POST" })
   .validator(minecraftUsernameSchema)
   .handler(({ data }) => {
     setResponseHeader("Cache-Control", "private, no-store");
-    return getRankQuotes(data, getRequestOrigin());
+    return getRankQuotes(data, getBasketRequestContext());
   });
 
 export const getServerStatusServer = createServerFn({ method: "GET" }).handler(() =>
@@ -148,12 +162,12 @@ export const addCartItemServer = createServerFn({ method: "POST" })
     }
 
     const cart = await addPackage(
+      getBasketRequestContext(),
       data.packageId,
       data.quantity,
       username,
       data.giftUsername,
       getCookie(BASKET_COOKIE),
-      getRequestOrigin(),
     ).catch((error: unknown) => {
       throw getPackagePurchaseError(error, Boolean(data.giftUsername));
     });

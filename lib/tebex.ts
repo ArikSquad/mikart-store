@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { z } from "zod";
 import {
   createEmptyBasket,
@@ -423,19 +424,38 @@ export async function getBasket(ident?: string | null): Promise<Basket> {
   }
 }
 
-export async function createBasket(username?: string, origin?: string): Promise<Basket> {
+interface BasketRequestContext {
+  ipAddress: string | undefined;
+  origin: string | undefined;
+}
+
+export async function createBasket(
+  { ipAddress, origin }: BasketRequestContext,
+  username?: string,
+): Promise<Basket> {
+  const privateKey = process.env.TEBEX_PRIVATE_KEY?.trim();
+  if (!privateKey) {
+    console.error("[tebex] Missing TEBEX_PRIVATE_KEY");
+    throw new TebexError(500, "The store is not configured for payments.");
+  }
+  if (!ipAddress || !isIP(ipAddress)) {
+    throw new TebexError(400, "Unable to determine your IP address for checkout.");
+  }
+
   const siteOrigin = resolveSiteOrigin(origin);
   const normalizedUsername = normalizeString(username);
+  const token = getTebexToken();
+  const credentials = Buffer.from(`${token}:${privateKey}`, "utf8").toString("base64");
 
-  // Keep this request on Tebex's public Headless API. Sending ip_address
-  // switches the request to an authenticated API path, which this integration
-  // cannot support with the public token.
   const result = await tebexFetch(accountPath("/baskets"), {
     method: "POST",
+    headers: { Authorization: `Basic ${credentials}` },
+    redirect: "error",
     body: JSON.stringify({
       complete_url: `${siteOrigin}/thank-you`,
       cancel_url: siteOrigin,
       complete_auto_redirect: true,
+      ip_address: ipAddress,
       ...(normalizedUsername ? { username: normalizedUsername } : {}),
     }),
   });
@@ -536,7 +556,7 @@ function isPackageUnavailable(error: unknown): boolean {
 
 export async function getRankQuotes(
   username: string,
-  origin?: string,
+  context: BasketRequestContext,
 ): Promise<Record<number, PackageQuote>> {
   const { categories } = await getStorefront();
   const ranks = categories.find((category) => getCategorySlug(category) === "ranks");
@@ -549,7 +569,7 @@ export async function getRankQuotes(
     rankPackages.map(async ({ id }) => {
       try {
         // Each quote needs an empty basket so other items cannot affect its price.
-        const basket = await createBasket(username, origin);
+        const basket = await createBasket(context, username);
         let response: unknown;
         try {
           response = await postPackageToBasket(basket.ident, id, 1);
@@ -591,12 +611,12 @@ export function getPackagePurchaseError(error: unknown, isGift: boolean): Error 
 }
 
 export async function addPackage(
+  context: BasketRequestContext,
   productId: number,
   quantity: number,
   username?: string,
   giftUsername?: string,
   ident?: string | null,
-  origin?: string,
 ): Promise<Basket> {
   validatePackageRequest(productId, quantity);
 
@@ -604,7 +624,7 @@ export async function addPackage(
   const existingIdent = normalizeString(ident);
   const basket = existingIdent
     ? await getBasket(existingIdent)
-    : await createBasket(normalizedUsername || undefined, origin);
+    : await createBasket(context, normalizedUsername || undefined);
 
   const basketMatchesUsername = normalizedUsername
     ? Boolean(basket.username && sameMinecraftUsername(basket.username, normalizedUsername))
@@ -613,7 +633,7 @@ export async function addPackage(
   const activeBasket =
     basket.ident && basketMatchesUsername
       ? basket
-      : await createBasket(normalizedUsername || undefined, origin);
+      : await createBasket(context, normalizedUsername || undefined);
 
   try {
     const response = await postPackageToBasket(
@@ -628,7 +648,7 @@ export async function addPackage(
   } catch (error) {
     if (!isMissingBasket(error)) throw error;
 
-    const freshBasket = await createBasket(normalizedUsername || undefined, origin);
+    const freshBasket = await createBasket(context, normalizedUsername || undefined);
     const response = await postPackageToBasket(
       freshBasket.ident,
       productId,
