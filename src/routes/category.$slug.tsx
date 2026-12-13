@@ -28,7 +28,7 @@ function CategoryPage() {
           <h1 className="text-3xl font-black">{category.name}</h1>
           <RichHtml html={category.description} className="mt-2" />
         </section>
-        <ProductGrid products={category.packages ?? []} />
+        <ProductGrid products={category.packages ?? []} quoteRanks={slug === "ranks"} />
       </div>
     </StoreShell>
   );

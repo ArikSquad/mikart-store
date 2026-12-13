@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { createBasket, parseBasketResponse, TebexError } from "@/lib/tebex";
+import { createBasket, getRankQuotes, parseBasketResponse, TebexError } from "@/lib/tebex";
 
 function basketFixture(overrides: Record<string, unknown> = {}) {
   return {
@@ -139,4 +139,82 @@ describe("Tebex basket creation", () => {
       else process.env.TEBEX_PUBLIC_TOKEN = originalToken;
     }
   });
+});
+
+test("quotes ranks in separate baskets and distinguishes ineligibility from a failed quote", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalToken = process.env.TEBEX_PUBLIC_TOKEN;
+  const packages = [10, 11, 12].map((id) => ({
+    id,
+    name: "Rank",
+    description: "",
+    image: null,
+    base_price: 10,
+    total_price: 12,
+    currency: "EUR",
+    discount: 0,
+    disable_gifting: false,
+    disable_quantity: true,
+  }));
+  const postedBaskets = new Set<string>();
+  let basketsCreated = 0;
+
+  process.env.TEBEX_PUBLIC_TOKEN = "test-public-token";
+  globalThis.fetch = (input, init) => {
+    const url = input instanceof Request ? input.url : input;
+    const path = new URL(url).pathname;
+    if (path.endsWith("/categories")) {
+      return Promise.resolve(
+        Response.json({
+          data: [{ id: 1, name: "Ranks", slug: "ranks", description: "", packages }],
+        }),
+      );
+    }
+    if (path.endsWith("/sidebar")) return Promise.resolve(Response.json({ data: [] }));
+    if (typeof init?.body !== "string") throw new Error("Expected a JSON request body.");
+    const payload = JSON.parse(init.body) as Record<string, unknown>;
+    if (path.endsWith("/baskets")) {
+      assert.equal(payload.username, "Notch");
+      return Promise.resolve(
+        Response.json({ data: basketFixture({ ident: `quote-${++basketsCreated}` }) }),
+      );
+    }
+
+    assert.match(path, /^\/api\/baskets\/quote-\d+\/packages$/);
+    postedBaskets.add(path);
+    assert.equal(payload.quantity, 1);
+    if (payload.package_id === "11") {
+      return Promise.resolve(
+        Response.json({ detail: "The product isn't purchasable" }, { status: 400 }),
+      );
+    }
+    if (payload.package_id === "12") {
+      return Promise.resolve(Response.json({}, { status: 503 }));
+    }
+    assert.equal(payload.package_id, "10");
+
+    return Promise.resolve(
+      Response.json({
+        data: basketFixture({
+          base_price: 3,
+          sales_tax: 0.6,
+          total_price: 3.6,
+          packages: [{ ...packages[0], in_basket: { quantity: 1, price: 3 } }],
+        }),
+      }),
+    );
+  };
+
+  try {
+    assert.deepEqual(await getRankQuotes("Notch"), {
+      10: { available: true, price: 3, total: 3.6, currency: "EUR" },
+      11: { available: false },
+    });
+    assert.equal(basketsCreated, 3);
+    assert.equal(postedBaskets.size, 3);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalToken === undefined) delete process.env.TEBEX_PUBLIC_TOKEN;
+    else process.env.TEBEX_PUBLIC_TOKEN = originalToken;
+  }
 });

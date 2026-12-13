@@ -29,3 +29,6 @@ export type PackageDetails = {
   detailsHtml: string;
   features: { text: string; positive: boolean }[];
 };
+
+export type PackageQuote =
+  { available: true; price: number; total: number; currency: string } | { available: false };

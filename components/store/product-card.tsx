@@ -1,23 +1,59 @@
 "use client";
 
-import { type SyntheticEvent, useMemo, useState } from "react";
+import { type SyntheticEvent, useEffect, useMemo, useState } from "react";
 import { motion } from "motion/react";
 import { Check, Gift, Info, Minus, Plus, Tag, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Image } from "@/components/ui/image";
+import { BedrockUsernameNotice } from "@/components/store/bedrock-username-notice";
 import { useCart } from "@/components/store/cart-provider";
 import { RichHtml } from "@/components/store/rich-html";
 import { getMaxQuantity, getUserLimit } from "@/lib/cart";
 import { getErrorMessage } from "@/lib/errors";
-import type { Package } from "@/lib/types";
+import { getRankQuotesServer } from "@/lib/server-functions";
+import type { Package, PackageQuote } from "@/lib/types";
 import { getPackageDetails } from "@/lib/package-details";
-import { cn, formatMoney } from "@/lib/utils";
+import { formatMoney } from "@/lib/utils";
 import { isMinecraftUsername } from "@/lib/validation";
 import * as Dialog from "@/components/ui/dialog";
 
 const FALLBACK_PRODUCT_IMAGE = "/rank-vip.svg";
 
-export function ProductGrid({ products }: { products: Package[] }) {
+export function ProductGrid({
+  products,
+  quoteRanks,
+}: {
+  products: Package[];
+  quoteRanks: boolean;
+}) {
+  const { username } = useCart();
+  const quoteUsername = quoteRanks ? username : null;
+  return <AccountProductGrid key={quoteUsername} products={products} username={quoteUsername} />;
+}
+
+function AccountProductGrid({
+  products,
+  username,
+}: {
+  products: Package[];
+  username: string | null;
+}) {
+  const [quotes, setQuotes] = useState<Record<number, PackageQuote> | null>(null);
+  useEffect(() => {
+    if (!username) return;
+    let active = true;
+    void getRankQuotesServer({ data: username })
+      .then((result) => {
+        if (active) setQuotes(result);
+      })
+      .catch(() => {
+        if (active) setQuotes({});
+      });
+    return () => {
+      active = false;
+    };
+  }, [username]);
+
   if (products.length === 0) {
     return (
       <div className="rounded-[14px] bg-ink-900 p-8 text-center text-[#c7cad6]">
@@ -29,13 +65,29 @@ export function ProductGrid({ products }: { products: Package[] }) {
   return (
     <div className="grid gap-6 md:grid-cols-2 xl:grid-cols-3">
       {products.map((product, index) => (
-        <ProductCard key={product.id} product={product} index={index} />
+        <ProductCard
+          key={product.id}
+          product={product}
+          index={index}
+          quote={quotes?.[product.id]}
+          checkingPrice={Boolean(username) && quotes === null}
+        />
       ))}
     </div>
   );
 }
 
-function ProductCard({ product, index }: { product: Package; index: number }) {
+function ProductCard({
+  product,
+  index,
+  quote,
+  checkingPrice,
+}: {
+  product: Package;
+  index: number;
+  quote: PackageQuote | undefined;
+  checkingPrice: boolean;
+}) {
   const { addItem, cart, pending, removeItem, updateQuantity } = useCart();
   const existing = cart.packages.find((line) => line.id === product.id);
   const userLimit = getUserLimit(product.user_limit);
@@ -45,7 +97,30 @@ function ProductCard({ product, index }: { product: Package; index: number }) {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [giftOpen, setGiftOpen] = useState(false);
   const [giftUsername, setGiftUsername] = useState("");
+  const bedrockRecipient = giftUsername.trim().startsWith(".");
   const [error, setError] = useState<string | null>(null);
+  const [giftError, setGiftError] = useState<string | null>(null);
+  const unavailable = quote?.available === false;
+  const personalLine =
+    existing && !existing.in_basket.gift_username && !existing.in_basket.gift_username_id
+      ? existing
+      : undefined;
+  const price =
+    personalLine?.in_basket.price ?? (quote?.available ? quote.price : product.base_price);
+  const currency = personalLine
+    ? cart.currency
+    : quote?.available
+      ? quote.currency
+      : product.currency;
+  const total = personalLine ? undefined : quote?.available ? quote.total : product.total_price;
+  const regularPrice =
+    currency === product.currency
+      ? price < product.base_price
+        ? product.base_price
+        : price === product.base_price
+          ? getOriginalPrice(product.base_price, product.discount)
+          : undefined
+      : undefined;
   const existingQuantity = Math.min(existing?.in_basket.quantity ?? 1, maxQuantity);
 
   async function runCardAction(action: () => Promise<void>) {
@@ -60,18 +135,30 @@ function ProductCard({ product, index }: { product: Package; index: number }) {
   async function submitGift(event: SyntheticEvent<HTMLFormElement>) {
     event.preventDefault();
     const recipient = giftUsername.trim();
-    if (!recipient) return;
+    setGiftError(null);
+    if (!recipient || bedrockRecipient) return;
     if (!isMinecraftUsername(recipient)) {
-      setError("Enter a valid recipient Minecraft username.");
+      setGiftError("Enter a valid recipient Minecraft username.");
       return;
     }
 
-    await runCardAction(async () => {
+    try {
       await addItem(product.id, 1, recipient);
       setGiftUsername("");
       setGiftOpen(false);
-    });
+    } catch (actionError) {
+      setGiftError(getErrorMessage(actionError, "Unable to add this gift. Please try again."));
+    }
   }
+
+  const priceDisplay =
+    checkingPrice && !personalLine ? (
+      <p role="status" className="mt-4 text-sm text-[#9fa4b3]">
+        Checking your price…
+      </p>
+    ) : (
+      <PriceDisplay price={price} currency={currency} total={total} regularPrice={regularPrice} />
+    );
 
   return (
     <motion.article
@@ -101,7 +188,7 @@ function ProductCard({ product, index }: { product: Package; index: number }) {
         </div>
       </button>
 
-      <PriceDisplay product={product} className="mt-4" />
+      {!unavailable || personalLine ? priceDisplay : null}
 
       {userLimit === 1 && !existing ? (
         <p className="mt-2 text-xs font-bold text-[#9fa4b3]">Limited to one purchase per player.</p>
@@ -150,19 +237,24 @@ function ProductCard({ product, index }: { product: Package; index: number }) {
         <>
           <Button
             className="mt-4 w-full"
-            disabled={pending}
+            disabled={pending || checkingPrice || unavailable}
             onClick={() => runCardAction(() => addItem(product.id, 1))}
           >
             <Plus size={16} className="fill-cyan-pop" />
-            Purchase
+            {unavailable ? "Unavailable for your account" : "Purchase"}
           </Button>
+          {unavailable ? (
+            <p className="mt-2 text-xs font-bold text-[#9fa4b3]">
+              You may already own this package or have reached its purchase limit.
+            </p>
+          ) : null}
           {!product.disable_gifting ? (
             <Button
               variant="orange"
               className="mt-3 w-full"
               disabled={pending}
               onClick={() => {
-                setError(null);
+                setGiftError(null);
                 setGiftOpen(true);
               }}
             >
@@ -211,7 +303,7 @@ function ProductCard({ product, index }: { product: Package; index: number }) {
                   <h2 className="text-center font-black">{product.name}</h2>
                 </div>
               </div>
-              <PriceDisplay product={product} className="mt-4" />
+              {!unavailable || personalLine ? priceDisplay : null}
             </div>
             <div className="store-scrollbar overflow-y-auto p-5 md:p-6">
               <div className="mb-5 flex items-start justify-between gap-4">
@@ -258,24 +350,43 @@ function ProductCard({ product, index }: { product: Package; index: number }) {
                 id={`gift-username-${product.id}`}
                 type="text"
                 value={giftUsername}
-                onChange={(event) => setGiftUsername(event.target.value)}
+                onChange={(event) => {
+                  setGiftUsername(event.target.value);
+                  setGiftError(null);
+                }}
                 placeholder="Recipient username"
                 autoComplete="off"
                 required
                 minLength={3}
                 maxLength={16}
                 pattern="[A-Za-z0-9_]{3,16}"
+                aria-invalid={bedrockRecipient || Boolean(giftError)}
+                aria-describedby={
+                  bedrockRecipient || giftError ? `gift-username-error-${product.id}` : undefined
+                }
                 className="min-h-12 w-full rounded-xl border border-transparent bg-ink-800 px-4 font-black text-white outline-none ring-orange-pop/0 transition placeholder:text-[#9da3b4] focus:ring-2"
               />
+              {bedrockRecipient ? (
+                <BedrockUsernameNotice id={`gift-username-error-${product.id}`} />
+              ) : null}
               <Button
                 variant="orange"
                 className="mt-3 w-full"
                 type="submit"
-                disabled={pending || !giftUsername.trim()}
+                disabled={pending || bedrockRecipient || !giftUsername.trim()}
               >
                 <Gift size={16} />
                 Add gift
               </Button>
+              {giftError && !bedrockRecipient ? (
+                <p
+                  id={`gift-username-error-${product.id}`}
+                  role="alert"
+                  className="mt-3 text-xs font-bold text-[#ff7777]"
+                >
+                  {giftError}
+                </p>
+              ) : null}
             </form>
           </Dialog.Content>
         </Dialog.Portal>
@@ -284,33 +395,44 @@ function ProductCard({ product, index }: { product: Package; index: number }) {
   );
 }
 
-function PriceDisplay({ product, className = "" }: { product: Package; className?: string }) {
-  const originalPrice = getOriginalPrice(product.base_price, product.discount);
-  const onSale = originalPrice !== undefined;
-  const taxInclusivePrice =
-    product.total_price > product.base_price ? product.total_price : undefined;
+function PriceDisplay({
+  price,
+  currency,
+  total,
+  regularPrice,
+}: {
+  price: number;
+  currency: string;
+  total: number | undefined;
+  regularPrice: number | undefined;
+}) {
+  const currentPrice = formatMoney(price, currency);
+  const usualPrice = regularPrice === undefined ? undefined : formatMoney(regularPrice, currency);
+  const savings =
+    regularPrice !== undefined && regularPrice > price && usualPrice !== currentPrice
+      ? formatMoney(regularPrice - price, currency)
+      : undefined;
+  const taxInclusivePrice = total !== undefined && total > price ? total : undefined;
 
   return (
-    <div className={cn(className, "space-y-1")}>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-baseline gap-2">
-          <p className="font-black">{formatMoney(product.base_price, product.currency)}</p>
-          {onSale ? (
-            <span className="text-sm font-black text-[#9fa4b3] line-through">
-              {formatMoney(originalPrice, product.currency)}
-            </span>
-          ) : null}
-        </div>
-        {onSale ? (
-          <div className="inline-flex items-center gap-1.5 rounded-lg bg-[#351d2d] px-2 py-1 text-sm font-black text-[#ff3838]">
-            <Tag size={14} className="fill-[#ff3838]" />
-            <span>{product.discount ? `${product.discount}% off` : "Sale"}</span>
-          </div>
+    <div className="mt-4 space-y-1">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="font-black">{currentPrice}</p>
+        {savings ? (
+          <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#153f2b] px-2 py-1 text-sm font-black text-[#42e95d]">
+            <Tag size={14} aria-hidden="true" />
+            Save {savings}
+          </span>
         ) : null}
       </div>
+      {savings ? (
+        <p className="text-xs font-bold text-[#9fa4b3]">
+          Regular price <del>{usualPrice}</del>
+        </p>
+      ) : null}
       {taxInclusivePrice !== undefined ? (
         <p className="text-xs font-bold text-[#9fa4b3]">
-          {formatMoney(taxInclusivePrice, product.currency)} including sales tax / VAT
+          {formatMoney(taxInclusivePrice, currency)} including sales tax / VAT
         </p>
       ) : null}
     </div>

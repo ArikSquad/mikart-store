@@ -3,6 +3,7 @@
 import { Link } from "@tanstack/react-router";
 import { LogIn, LogOut, Menu, PlayCircle, X } from "lucide-react";
 import { type SyntheticEvent, useState } from "react";
+import { BedrockUsernameNotice } from "@/components/store/bedrock-username-notice";
 import { CartButton } from "@/components/store/cart-drawer";
 import type { Category } from "@/lib/types";
 import { useCart } from "@/components/store/cart-provider";
@@ -18,6 +19,7 @@ export function Topbar({ categories }: { categories: Category[] }) {
   const [draftUsername, setDraftUsername] = useState("");
   const [usernameError, setUsernameError] = useState<string | null>(null);
   const { username, setUsername } = useCart();
+  const bedrockUsername = draftUsername.trim().startsWith(".");
 
   function openAccountDialog(): void {
     setDraftUsername(username ?? "");
@@ -28,6 +30,7 @@ export function Topbar({ categories }: { categories: Category[] }) {
   function connectAccount(event: SyntheticEvent<HTMLFormElement>): void {
     event.preventDefault();
     const nextUsername = normalizeString(draftUsername);
+    if (bedrockUsername) return;
     if (!isMinecraftUsername(nextUsername)) {
       setUsernameError("Enter a valid Minecraft username (3–16 letters, numbers, or underscores).");
       return;
@@ -161,11 +164,15 @@ export function Topbar({ categories }: { categories: Category[] }) {
                 minLength={3}
                 maxLength={16}
                 pattern="[A-Za-z0-9_]{3,16}"
-                aria-invalid={usernameError ? "true" : undefined}
-                aria-describedby={usernameError ? "minecraft-username-error" : undefined}
+                aria-invalid={bedrockUsername || Boolean(usernameError)}
+                aria-describedby={
+                  bedrockUsername || usernameError ? "minecraft-username-error" : undefined
+                }
                 className="min-h-12 w-full rounded-[12px] border border-transparent bg-ink-800 px-4 font-black text-white outline-none ring-[#42e95d]/0 transition placeholder:text-[#9da3b4] focus:ring-2"
               />
-              {usernameError ? (
+              {bedrockUsername ? (
+                <BedrockUsernameNotice id="minecraft-username-error" />
+              ) : usernameError ? (
                 <p id="minecraft-username-error" className="mt-2 text-xs font-bold text-[#ff7777]">
                   {usernameError}
                 </p>
@@ -174,7 +181,7 @@ export function Topbar({ categories }: { categories: Category[] }) {
                 type="submit"
                 variant="primary"
                 className="mt-3 w-full border-[#42e95d] bg-[#153f2b] text-[#42e95d] hover:bg-[#194a32]"
-                disabled={!draftUsername.trim()}
+                disabled={bedrockUsername || !draftUsername.trim()}
               >
                 Continue
               </Button>

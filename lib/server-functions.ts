@@ -1,5 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
-import { getCookie, setCookie } from "@tanstack/react-start/server";
+import { getCookie, setCookie, setResponseHeader } from "@tanstack/react-start/server";
 import { z } from "zod";
 import { createEmptyBasket, DISCOUNT_KINDS, MAX_CART_QUANTITY } from "@/lib/cart";
 import {
@@ -8,6 +8,8 @@ import {
   getBasket,
   getBasketAuth,
   getMinecraftServerStatus,
+  getPackagePurchaseError,
+  getRankQuotes,
   getStorefront,
   removePackage,
   updatePackageQuantity,
@@ -47,6 +49,13 @@ const USERNAME_COOKIE = "minecraft_username";
 
 export const getStorefrontServer = createServerFn({ method: "GET" }).handler(getStorefront);
 
+export const getRankQuotesServer = createServerFn({ method: "POST" })
+  .validator(minecraftUsernameSchema)
+  .handler(({ data }) => {
+    setResponseHeader("Cache-Control", "private, no-store");
+    return getRankQuotes(data);
+  });
+
 export const getServerStatusServer = createServerFn({ method: "GET" }).handler(() =>
   getMinecraftServerStatus(),
 );
@@ -73,7 +82,11 @@ export const addCartItemServer = createServerFn({ method: "POST" })
     const username = data.username ?? normalizeString(getCookie(USERNAME_COOKIE));
     if (!isMinecraftUsername(username)) throw new Error("Connect your Minecraft account first.");
 
-    const cart = await addPackage(data.packageId, data.quantity, username, data.giftUsername);
+    const cart = await addPackage(data.packageId, data.quantity, username, data.giftUsername).catch(
+      (error: unknown) => {
+        throw getPackagePurchaseError(error, Boolean(data.giftUsername));
+      },
+    );
     if (cart.ident) {
       setCookie(BASKET_COOKIE, cart.ident, cookieOptions(60 * 60 * 24, true));
     }

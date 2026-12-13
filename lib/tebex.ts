@@ -3,7 +3,8 @@ import { z } from "zod";
 import { createEmptyBasket, MAX_CART_QUANTITY, type DiscountKind } from "@/lib/cart";
 import { parseJsonObject, type JsonObject } from "@/lib/json";
 import { basketSchema, categorySchema, moduleSchema } from "@/lib/schemas";
-import type { Basket, MinecraftServerStatus, Storefront } from "@/lib/types";
+import type { Basket, MinecraftServerStatus, PackageQuote, Storefront } from "@/lib/types";
+import { slugify } from "@/lib/utils";
 import { normalizeString, parsePositiveInteger, sameMinecraftUsername } from "@/lib/validation";
 
 const TEBEX_API_BASE = "https://headless.tebex.io/api";
@@ -476,11 +477,11 @@ async function postPackageToBasket(
   productId: number,
   quantity: number,
   giftUsername?: string,
-): Promise<void> {
+): Promise<unknown> {
   const initialPayload = await createPackageAddPayload(productId, quantity, giftUsername);
 
   try {
-    await tebexFetch(
+    return await tebexFetch(
       basketPath(basketIdent, "/packages"),
       {
         method: "POST",
@@ -497,7 +498,7 @@ async function postPackageToBasket(
 
     if (!canRetryWithUsername) throw error;
 
-    await tebexFetch(
+    return await tebexFetch(
       basketPath(basketIdent, "/packages"),
       {
         method: "POST",
@@ -508,6 +509,64 @@ async function postPackageToBasket(
       "no-store",
     );
   }
+}
+
+function isPackageUnavailable(error: unknown): boolean {
+  return (
+    error instanceof TebexError &&
+    error.status === 400 &&
+    /(?:isn['’]t|is not) purchasable/i.test(error.message)
+  );
+}
+
+export async function getRankQuotes(username: string): Promise<Record<number, PackageQuote>> {
+  const { categories } = await getStorefront();
+  const ranks = categories.find(
+    (category) => (category.slug ?? slugify(category.name)) === "ranks",
+  );
+  const quotes: Record<number, PackageQuote> = {};
+
+  await Promise.all(
+    (ranks?.packages ?? []).map(async ({ id }) => {
+      try {
+        // Each quote needs an empty basket so other items cannot affect its price.
+        const basket = await createBasket(username);
+        let response: unknown;
+        try {
+          response = await postPackageToBasket(basket.ident, id, 1);
+        } catch (error) {
+          if (!isPackageUnavailable(error)) throw error;
+          quotes[id] = { available: false };
+          return;
+        }
+
+        const quote = parseBasketResponse(response, "quote-package");
+        const line = quote.packages.find((line) => line.id === id);
+        if (line) {
+          quotes[id] = {
+            available: true,
+            price: line.in_basket.price,
+            total: quote.total_price,
+            currency: quote.currency,
+          };
+        }
+      } catch {
+        // Leave the catalog price visible if Tebex cannot provide a quote.
+      }
+    }),
+  );
+
+  return quotes;
+}
+
+export function getPackagePurchaseError(error: unknown, isGift: boolean): unknown {
+  if (!isPackageUnavailable(error)) return error;
+
+  return new Error(
+    isGift
+      ? "This package is unavailable for that recipient. They may already own it or have reached its purchase limit."
+      : "This package is unavailable for your Minecraft account. You may already own it or have reached its purchase limit.",
+  );
 }
 
 export async function addPackage(
