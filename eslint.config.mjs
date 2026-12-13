@@ -9,6 +9,7 @@ export default tseslint.config(
     ignores: [
       ".next/**",
       ".output/**",
+      ".tanstack/**",
       ".vercel/**",
       "dist/**",
       "eslint.config.mjs",

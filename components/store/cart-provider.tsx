@@ -1,5 +1,3 @@
-"use client";
-
 import {
   createContext,
   useCallback,
@@ -12,16 +10,19 @@ import {
   type ReactNode,
 } from "react";
 import { createEmptyBasket, type DiscountKind } from "@/lib/cart";
-import type { Basket, CheckoutResponse } from "@/lib/types";
+import { USERNAME_COOKIE } from "@/lib/constants";
+import { getErrorMessage } from "@/lib/errors";
 import {
   addCartItemServer,
   applyCartDiscountServer,
   checkoutCartServer,
+  clearCartServer,
   getCartServer,
+  removeCartDiscountServer,
   removeCartItemServer,
   updateCartItemServer,
 } from "@/lib/server-functions";
-import { getErrorMessage } from "@/lib/errors";
+import type { Basket, CheckoutResponse } from "@/lib/types";
 import { isMinecraftUsername, normalizeString, sameMinecraftUsername } from "@/lib/validation";
 
 type CartContextValue = {
@@ -30,6 +31,7 @@ type CartContextValue = {
   setUsername: (username: string | null) => void;
   loadError: string | null;
   retryLoad: () => Promise<void>;
+  refreshCart: () => Promise<void>;
   pending: boolean;
   drawerOpen: boolean;
   setDrawerOpen: (open: boolean) => void;
@@ -37,11 +39,12 @@ type CartContextValue = {
   updateQuantity: (packageId: number, quantity: number) => Promise<void>;
   removeItem: (packageId: number) => Promise<void>;
   applyDiscount: (kind: DiscountKind, code: string) => Promise<void>;
+  removeDiscount: (kind: DiscountKind, code?: string) => Promise<void>;
   checkout: () => Promise<CheckoutResponse>;
 };
 
-const USERNAME_STORAGE_KEY = "minecraft_username";
 const USERNAME_CHANGE_EVENT = "mikart:username-change";
+const USERNAME_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 30;
 
 const CartContext = createContext<CartContextValue | null>(null);
 
@@ -49,7 +52,7 @@ function readStoredUsername(): string | null {
   if (typeof window === "undefined") return null;
 
   try {
-    const username = normalizeString(window.localStorage.getItem(USERNAME_STORAGE_KEY));
+    const username = normalizeString(window.localStorage.getItem(USERNAME_COOKIE));
     return username && isMinecraftUsername(username) ? username : null;
   } catch {
     return null;
@@ -80,6 +83,14 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const cartMutationVersion = useRef(0);
   const cartMounted = useRef(false);
 
+  const isLatestVersion = useCallback(
+    (requestVersion: number, mutationVersion: number): boolean =>
+      cartMounted.current &&
+      requestVersion === cartRequestVersion.current &&
+      mutationVersion === cartMutationVersion.current,
+    [],
+  );
+
   const runWithPending = useCallback(async <T,>(work: () => Promise<T>): Promise<T> => {
     setPendingCount((count) => count + 1);
     try {
@@ -95,25 +106,17 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
     try {
       const nextCart = await getCartServer();
-      if (
-        cartMounted.current &&
-        requestVersion === cartRequestVersion.current &&
-        mutationVersion === cartMutationVersion.current
-      ) {
+      if (isLatestVersion(requestVersion, mutationVersion)) {
         setCart(nextCart);
         setLoadError(null);
       }
     } catch (error) {
-      if (
-        cartMounted.current &&
-        requestVersion === cartRequestVersion.current &&
-        mutationVersion === cartMutationVersion.current
-      ) {
+      if (isLatestVersion(requestVersion, mutationVersion)) {
         console.error("[cart] Failed to load the saved basket", error);
         setLoadError(getErrorMessage(error, "Unable to load your basket. Please try again."));
       }
     }
-  }, []);
+  }, [isLatestVersion]);
 
   const retryLoad = useCallback(async (): Promise<void> => {
     await runWithPending(loadCart);
@@ -144,23 +147,25 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
       if (accountChanged) {
         cartRequestVersion.current += 1;
+        cartMutationVersion.current += 1;
         setCart(createEmptyBasket());
         setLoadError(null);
+        void clearCartServer().catch(() => undefined);
       }
 
       try {
         if (nextUsernameValue) {
-          window.localStorage.setItem(USERNAME_STORAGE_KEY, nextUsernameValue);
+          window.localStorage.setItem(USERNAME_COOKIE, nextUsernameValue);
         } else {
-          window.localStorage.removeItem(USERNAME_STORAGE_KEY);
+          window.localStorage.removeItem(USERNAME_COOKIE);
         }
       } catch {
         // The cookie below still lets the server use the selected account.
       }
 
       const secure = window.location.protocol === "https:" ? "; Secure" : "";
-      document.cookie = `minecraft_username=${encodeURIComponent(nextUsernameValue ?? "")}; Path=/; Max-Age=${
-        nextUsernameValue ? 60 * 60 * 24 * 30 : 0
+      document.cookie = `${USERNAME_COOKIE}=${encodeURIComponent(nextUsernameValue ?? "")}; Path=/; Max-Age=${
+        nextUsernameValue ? USERNAME_COOKIE_MAX_AGE_SECONDS : 0
       }; SameSite=Lax${secure}`;
       window.dispatchEvent(new Event(USERNAME_CHANGE_EVENT));
     },
@@ -172,16 +177,12 @@ export function CartProvider({ children }: { children: ReactNode }) {
       const requestVersion = cartRequestVersion.current;
       const mutationVersion = ++cartMutationVersion.current;
       const nextCart = await runWithPending(work);
-      if (
-        cartMounted.current &&
-        requestVersion === cartRequestVersion.current &&
-        mutationVersion === cartMutationVersion.current
-      ) {
+      if (isLatestVersion(requestVersion, mutationVersion)) {
         setCart(nextCart);
         setLoadError(null);
       }
     },
-    [runWithPending],
+    [isLatestVersion, runWithPending],
   );
 
   const addItem = useCallback(
@@ -221,11 +222,20 @@ export function CartProvider({ children }: { children: ReactNode }) {
     [updateCart],
   );
 
+  const removeDiscount = useCallback(
+    async (kind: DiscountKind, code?: string): Promise<void> => {
+      await updateCart(() =>
+        removeCartDiscountServer({ data: { kind, ...(code ? { code } : {}) } }),
+      );
+    },
+    [updateCart],
+  );
+
   const checkout = useCallback(
     (): Promise<CheckoutResponse> =>
-      runWithPending(() => {
-        if (!username) return Promise.reject(new Error("Connect your Minecraft account first."));
-        return checkoutCartServer({ data: { username } });
+      runWithPending(async () => {
+        if (!username) throw new Error("Connect your Minecraft account first.");
+        return await checkoutCartServer({ data: { username } });
       }),
     [runWithPending, username],
   );
@@ -237,6 +247,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       setUsername,
       loadError,
       retryLoad,
+      refreshCart: loadCart,
       pending: pendingCount > 0,
       drawerOpen,
       setDrawerOpen,
@@ -244,6 +255,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       updateQuantity,
       removeItem,
       applyDiscount,
+      removeDiscount,
       checkout,
     }),
     [
@@ -252,8 +264,10 @@ export function CartProvider({ children }: { children: ReactNode }) {
       cart,
       checkout,
       drawerOpen,
+      loadCart,
       loadError,
       pendingCount,
+      removeDiscount,
       removeItem,
       retryLoad,
       setUsername,

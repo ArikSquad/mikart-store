@@ -1,10 +1,24 @@
+import { useEffect } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { Check } from "lucide-react";
+import { useCart } from "@/components/store/cart-provider";
 import { Button } from "@/components/ui/button";
+import { STORE_NAME } from "@/lib/constants";
 
-export const Route = createFileRoute("/thank-you")({ component: ThankYouPage });
+export const Route = createFileRoute("/thank-you")({
+  head: () => ({
+    meta: [{ title: `Thank You — ${STORE_NAME}` }],
+  }),
+  component: ThankYouPage,
+});
 
 function ThankYouPage() {
+  const { refreshCart } = useCart();
+
+  useEffect(() => {
+    void refreshCart();
+  }, [refreshCart]);
+
   return (
     <main className="grid min-h-screen place-items-center bg-ink-800 p-6 text-white">
       <section className="w-full max-w-[520px] rounded-[14px] bg-ink-900 p-8 text-center">

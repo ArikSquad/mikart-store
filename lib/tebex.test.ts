@@ -1,6 +1,29 @@
 import assert from "node:assert/strict";
-import { describe, test } from "node:test";
-import { createBasket, getRankQuotes, parseBasketResponse, TebexError } from "@/lib/tebex";
+import { afterEach, describe, test } from "node:test";
+import {
+  clearStorefrontCache,
+  createBasket,
+  getRankQuotes,
+  getStorefront,
+  parseBasketResponse,
+  removeDiscount,
+  removePackage,
+  TebexError,
+  toUserFacingTebexError,
+  updatePackageQuantity,
+} from "@/lib/tebex";
+
+const originalFetch = globalThis.fetch;
+const originalToken = process.env.TEBEX_PUBLIC_TOKEN;
+
+function restoreEnv(): void {
+  clearStorefrontCache();
+  globalThis.fetch = originalFetch;
+  if (originalToken === undefined) delete process.env.TEBEX_PUBLIC_TOKEN;
+  else process.env.TEBEX_PUBLIC_TOKEN = originalToken;
+}
+
+afterEach(restoreEnv);
 
 function basketFixture(overrides: Record<string, unknown> = {}) {
   return {
@@ -101,10 +124,8 @@ describe("Tebex basket response parsing", () => {
   });
 });
 
-describe("Tebex basket creation", () => {
+describe("Tebex storefront and basket flows", () => {
   test("does not send an IP address through the public Headless API", async () => {
-    const originalFetch = globalThis.fetch;
-    const originalToken = process.env.TEBEX_PUBLIC_TOKEN;
     const captured = { url: "", body: undefined as Record<string, unknown> | undefined };
 
     process.env.TEBEX_PUBLIC_TOKEN = "test-public-token";
@@ -121,100 +142,181 @@ describe("Tebex basket creation", () => {
       );
     };
 
-    try {
-      const basket = await createBasket("Notch");
+    const basket = await createBasket("Notch");
 
-      assert.equal(basket.ident, "basket-1");
-      assert.equal(
-        captured.url,
-        "https://headless.tebex.io/api/accounts/test-public-token/baskets",
-      );
-      const requestBody = captured.body;
-      assert.ok(requestBody);
-      assert.equal(requestBody.username, "Notch");
-      assert.equal("ip_address" in requestBody, false);
-    } finally {
-      globalThis.fetch = originalFetch;
-      if (originalToken === undefined) delete process.env.TEBEX_PUBLIC_TOKEN;
-      else process.env.TEBEX_PUBLIC_TOKEN = originalToken;
-    }
+    assert.equal(basket.ident, "basket-1");
+    assert.equal(captured.url, "https://headless.tebex.io/api/accounts/test-public-token/baskets");
+    const requestBody = captured.body;
+    assert.ok(requestBody);
+    assert.equal(requestBody.username, "Notch");
+    assert.equal("ip_address" in requestBody, false);
   });
-});
 
-test("quotes ranks in separate baskets and distinguishes ineligibility from a failed quote", async () => {
-  const originalFetch = globalThis.fetch;
-  const originalToken = process.env.TEBEX_PUBLIC_TOKEN;
-  const packages = [10, 11, 12].map((id) => ({
-    id,
-    name: "Rank",
-    description: "",
-    image: null,
-    base_price: 10,
-    total_price: 12,
-    currency: "EUR",
-    discount: 0,
-    disable_gifting: false,
-    disable_quantity: true,
-  }));
-  const postedBaskets = new Set<string>();
-  let basketsCreated = 0;
-
-  process.env.TEBEX_PUBLIC_TOKEN = "test-public-token";
-  globalThis.fetch = (input, init) => {
-    const url = input instanceof Request ? input.url : input;
-    const path = new URL(url).pathname;
-    if (path.endsWith("/categories")) {
+  test("skips unsupported sidebar modules and finds currency across categories", async () => {
+    process.env.TEBEX_PUBLIC_TOKEN = "test-public-token";
+    globalThis.fetch = (input) => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+      const path = new URL(url).pathname;
+      if (path.endsWith("/categories")) {
+        return Promise.resolve(
+          Response.json({
+            data: [
+              { id: 1, name: "Empty", slug: "empty", description: "", packages: [] },
+              {
+                id: 2,
+                name: "Crates",
+                slug: "crates",
+                description: "",
+                packages: [
+                  {
+                    id: 20,
+                    name: "Ocean Key",
+                    description: "",
+                    disable_gifting: false,
+                    disable_quantity: false,
+                    currency: "USD",
+                    base_price: 4,
+                    total_price: 4,
+                    discount: 0,
+                    image: null,
+                  },
+                ],
+              },
+            ],
+          }),
+        );
+      }
       return Promise.resolve(
         Response.json({
-          data: [{ id: 1, name: "Ranks", slug: "ranks", description: "", packages }],
+          data: [
+            { id: 1, type: "unknown_future_module", data: { foo: "bar" } },
+            { id: 2, type: "textbox", data: { header: "News", text: "<p>Hi</p>" } },
+          ],
         }),
       );
-    }
-    if (path.endsWith("/sidebar")) return Promise.resolve(Response.json({ data: [] }));
-    if (typeof init?.body !== "string") throw new Error("Expected a JSON request body.");
-    const payload = JSON.parse(init.body) as Record<string, unknown>;
-    if (path.endsWith("/baskets")) {
-      assert.equal(payload.username, "Notch");
-      return Promise.resolve(
-        Response.json({ data: basketFixture({ ident: `quote-${++basketsCreated}` }) }),
-      );
-    }
+    };
 
-    assert.match(path, /^\/api\/baskets\/quote-\d+\/packages$/);
-    postedBaskets.add(path);
-    assert.equal(payload.quantity, 1);
-    if (payload.package_id === "11") {
-      return Promise.resolve(
-        Response.json({ detail: "The product isn't purchasable" }, { status: 400 }),
-      );
-    }
-    if (payload.package_id === "12") {
-      return Promise.resolve(Response.json({}, { status: 503 }));
-    }
-    assert.equal(payload.package_id, "10");
+    const storefront = await getStorefront();
+    assert.equal(storefront.currency, "USD");
+    assert.equal(storefront.modules.length, 1);
+    assert.equal(storefront.modules[0]?.type, "textbox");
+  });
 
-    return Promise.resolve(
-      Response.json({
-        data: basketFixture({
-          base_price: 3,
-          sales_tax: 0.6,
-          total_price: 3.6,
-          packages: [{ ...packages[0], in_basket: { quantity: 1, price: 3 } }],
+  test("quotes ranks in separate baskets and distinguishes ineligibility from a failed quote", async () => {
+    const packages = [10, 11, 12].map((id) => ({
+      id,
+      name: "Rank",
+      description: "",
+      image: null,
+      base_price: 10,
+      total_price: 12,
+      currency: "EUR",
+      discount: 0,
+      disable_gifting: false,
+      disable_quantity: true,
+    }));
+    const postedBaskets = new Set<string>();
+    let basketsCreated = 0;
+
+    process.env.TEBEX_PUBLIC_TOKEN = "test-public-token";
+    globalThis.fetch = (input, init) => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+      const path = new URL(url).pathname;
+      if (path.endsWith("/categories")) {
+        return Promise.resolve(
+          Response.json({
+            data: [{ id: 1, name: "Ranks", slug: "ranks", description: "", packages }],
+          }),
+        );
+      }
+      if (path.endsWith("/sidebar")) return Promise.resolve(Response.json({ data: [] }));
+      if (typeof init?.body !== "string") throw new Error("Expected a JSON request body.");
+      const payload = JSON.parse(init.body) as Record<string, unknown>;
+      if (path.endsWith("/baskets")) {
+        assert.equal(payload.username, "Notch");
+        return Promise.resolve(
+          Response.json({ data: basketFixture({ ident: `quote-${++basketsCreated}` }) }),
+        );
+      }
+
+      assert.match(path, /^\/api\/baskets\/quote-\d+\/packages$/);
+      postedBaskets.add(path);
+      assert.equal(payload.quantity, 1);
+      if (payload.package_id === "11") {
+        return Promise.resolve(
+          Response.json({ detail: "The product isn't purchasable" }, { status: 400 }),
+        );
+      }
+      if (payload.package_id === "12") {
+        return Promise.resolve(Response.json({}, { status: 503 }));
+      }
+      assert.equal(payload.package_id, "10");
+
+      return Promise.resolve(
+        Response.json({
+          data: basketFixture({
+            base_price: 3,
+            sales_tax: 0.6,
+            total_price: 3.6,
+            packages: [{ ...packages[0], in_basket: { quantity: 1, price: 3 } }],
+          }),
         }),
-      }),
-    );
-  };
+      );
+    };
 
-  try {
     assert.deepEqual(await getRankQuotes("Notch"), {
       10: { available: true, price: 3, total: 3.6, currency: "EUR" },
       11: { available: false },
     });
     assert.equal(basketsCreated, 3);
     assert.equal(postedBaskets.size, 3);
-  } finally {
-    globalThis.fetch = originalFetch;
-    if (originalToken === undefined) delete process.env.TEBEX_PUBLIC_TOKEN;
-    else process.env.TEBEX_PUBLIC_TOKEN = originalToken;
-  }
+  });
+
+  test("handles discount removal and expired baskets gracefully", async () => {
+    const requests: { path: string; body: string }[] = [];
+
+    process.env.TEBEX_PUBLIC_TOKEN = "test-public-token";
+    globalThis.fetch = (input, init) => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+      const path = new URL(url).pathname;
+      if (typeof init?.body === "string") {
+        requests.push({ path, body: init.body });
+      }
+      if (path.includes("/missing/")) {
+        return Promise.resolve(Response.json({ detail: "Basket not found" }, { status: 404 }));
+      }
+      return Promise.resolve(Response.json({ data: basketFixture() }));
+    };
+
+    await removeDiscount("basket-1", "coupon", "SAVE10");
+    await removeDiscount("basket-1", "creator");
+    assert.deepEqual(requests, [
+      {
+        path: "/api/accounts/test-public-token/baskets/basket-1/coupons/remove",
+        body: JSON.stringify({ coupon_code: "SAVE10" }),
+      },
+      {
+        path: "/api/accounts/test-public-token/baskets/basket-1/creator-codes/remove",
+        body: JSON.stringify({}),
+      },
+    ]);
+
+    const removedMissing = await removePackage("missing", 10);
+    assert.equal(removedMissing.ident, "");
+
+    await assert.rejects(
+      () => updatePackageQuantity("missing", 10, 2),
+      (error: unknown) => error instanceof TebexError && error.status === 404,
+    );
+
+    assert.equal(
+      toUserFacingTebexError(new TebexError(400, "Tebex 400: Invalid coupon"), "Fallback").message,
+      "Invalid coupon",
+    );
+    assert.equal(
+      toUserFacingTebexError(new TebexError(502, "Tebex returned an invalid basket."), "Fallback")
+        .message,
+      "Fallback",
+    );
+  });
 });

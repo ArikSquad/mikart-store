@@ -1,6 +1,5 @@
-import { parseJsonObject } from "@/lib/json";
-
-const MINECRAFT_USERNAME_PATTERN = /^[A-Za-z0-9_]{3,16}$/;
+export const MINECRAFT_USERNAME_HTML_PATTERN = "[A-Za-z0-9_]{3,16}";
+export const MINECRAFT_USERNAME_PATTERN = /^[A-Za-z0-9_]{3,16}$/;
 const POSITIVE_INTEGER_PATTERN = /^\d+$/;
 
 export function normalizeString(value: unknown): string {
@@ -9,6 +8,10 @@ export function normalizeString(value: unknown): string {
 
 export function isMinecraftUsername(value: string): boolean {
   return MINECRAFT_USERNAME_PATTERN.test(value);
+}
+
+export function isBedrockUsername(value: string): boolean {
+  return value.trim().startsWith(".");
 }
 
 export function sameMinecraftUsername(first: string, second: string): boolean {
@@ -30,11 +33,13 @@ export function parsePositiveInteger(
   return Number.isSafeInteger(number) && number > 0 && number <= maximum ? number : null;
 }
 
-export async function readJsonObject(request: Request): Promise<Record<string, unknown> | null> {
+export function isSafeHttpUrl(value: unknown): value is string {
+  if (typeof value !== "string" || !value.trim()) return false;
+
   try {
-    const body: unknown = await request.json();
-    return parseJsonObject(body);
+    const parsed = new URL(value);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
   } catch {
-    return null;
+    return false;
   }
 }

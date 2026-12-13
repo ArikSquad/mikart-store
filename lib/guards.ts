@@ -4,8 +4,8 @@ import type { Basket, CheckoutResponse, MinecraftServerStatus } from "@/lib/type
 
 const checkoutResponseSchema = z.object({
   ident: z.string(),
-  checkout_url: z.string().nullable().optional(),
-  auth_url: z.string().nullable().optional(),
+  checkout_url: z.string(),
+  auth_url: z.string().nullable(),
 });
 
 export function isBasket(value: unknown): value is Basket {

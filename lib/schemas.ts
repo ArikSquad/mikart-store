@@ -22,6 +22,7 @@ export const packageSchema = z.object({
   disable_quantity: z.boolean(),
   currency: z.string(),
   base_price: finiteNumber,
+  sales_tax: finiteNumber.optional(),
   total_price: finiteNumber,
   discount: finiteNumber,
   image: nullableString,

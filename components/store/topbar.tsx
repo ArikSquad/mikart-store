@@ -1,25 +1,34 @@
-"use client";
-
 import { Link } from "@tanstack/react-router";
 import { LogIn, LogOut, Menu, PlayCircle, X } from "lucide-react";
 import { type SyntheticEvent, useState } from "react";
 import { BedrockUsernameNotice } from "@/components/store/bedrock-username-notice";
 import { CartButton } from "@/components/store/cart-drawer";
-import type { Category } from "@/lib/types";
 import { useCart } from "@/components/store/cart-provider";
 import { Button } from "@/components/ui/button";
-import { Image } from "@/components/ui/image";
 import * as Dialog from "@/components/ui/dialog";
-import { isMinecraftUsername, normalizeString } from "@/lib/validation";
-import { slugify } from "@/lib/utils";
+import { Image } from "@/components/ui/image";
+import { MC_HEADS_BASE_URL, MINECRAFT_ADD_SERVER_URL } from "@/lib/constants";
+import type { Category } from "@/lib/types";
+import { cn, getCategorySlug } from "@/lib/utils";
+import {
+  isBedrockUsername,
+  isMinecraftUsername,
+  MINECRAFT_USERNAME_HTML_PATTERN,
+  normalizeString,
+} from "@/lib/validation";
 
-export function Topbar({ categories }: { categories: Category[] }) {
+type TopbarProps = {
+  categories: Category[];
+  activeSlug: string;
+};
+
+export function Topbar({ categories, activeSlug }: TopbarProps) {
   const [open, setOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [draftUsername, setDraftUsername] = useState("");
   const [usernameError, setUsernameError] = useState<string | null>(null);
   const { username, setUsername } = useCart();
-  const bedrockUsername = draftUsername.trim().startsWith(".");
+  const bedrockUsername = isBedrockUsername(draftUsername);
 
   function openAccountDialog(): void {
     setDraftUsername(username ?? "");
@@ -46,7 +55,7 @@ export function Topbar({ categories }: { categories: Category[] }) {
         <button
           type="button"
           onClick={() => setOpen((value) => !value)}
-          className="grid h-[50px] w-[50px] place-items-center rounded-[14px] border border-[#4b5268] text-[#aeb3c4] lg:hidden"
+          className="grid h-[50px] w-[50px] place-items-center rounded-[14px] border border-[#4b5268] text-[#aeb3c4] transition hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-pop lg:hidden"
           aria-label="Toggle navigation"
           aria-expanded={open}
           aria-controls="mobile-navigation"
@@ -57,7 +66,7 @@ export function Topbar({ categories }: { categories: Category[] }) {
         {username ? (
           <div className="flex min-w-0 items-center gap-3 rounded-[16px] border-2 border-[#555b71] px-3 py-2">
             <Image
-              src={`https://mc-heads.net/avatar/${encodeURIComponent(username)}/42`}
+              src={`${MC_HEADS_BASE_URL}/avatar/${encodeURIComponent(username)}/42`}
               alt=""
               width={42}
               height={42}
@@ -70,7 +79,7 @@ export function Topbar({ categories }: { categories: Category[] }) {
             <button
               type="button"
               onClick={() => setUsername(null)}
-              className="ml-2 text-[#9fa4b3] transition hover:text-white"
+              className="ml-2 rounded p-1 text-[#9fa4b3] transition hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-pop"
               aria-label="Disconnect account"
             >
               <LogOut size={18} />
@@ -80,7 +89,7 @@ export function Topbar({ categories }: { categories: Category[] }) {
           <button
             type="button"
             onClick={openAccountDialog}
-            className="flex min-w-0 items-center gap-3 rounded-[16px] border-2 border-[#555b71] px-3 py-3 text-[#c7cad6] transition hover:border-cyan-pop hover:text-white sm:px-4"
+            className="flex min-w-0 items-center gap-3 rounded-[16px] border-2 border-[#555b71] px-3 py-3 text-[#c7cad6] transition hover:border-cyan-pop hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-pop sm:px-4"
             aria-label="Connect Minecraft account"
           >
             <LogIn size={18} className="text-cyan-pop" />
@@ -93,18 +102,29 @@ export function Topbar({ categories }: { categories: Category[] }) {
         </div>
       </div>
 
-      {open && (
-        <nav id="mobile-navigation" className="mt-4 grid grid-cols-2 gap-2 lg:hidden">
+      {open ? (
+        <nav
+          id="mobile-navigation"
+          aria-label="Mobile store categories"
+          className="mt-4 grid grid-cols-2 gap-2 lg:hidden"
+        >
           <Link
             to="/"
             onClick={() => setOpen(false)}
-            className="rounded-[12px] bg-ink-850 px-4 py-3 text-sm font-black text-[#d9dbe3]"
+            aria-current={activeSlug === "home" ? "page" : undefined}
+            className={cn(
+              "rounded-[12px] px-4 py-3 text-sm font-black transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-pop",
+              activeSlug === "home"
+                ? "border border-cyan-pop bg-[#123550] text-cyan-pop"
+                : "bg-ink-850 text-[#d9dbe3] hover:text-white",
+            )}
           >
             Home
           </Link>
           {categories.map((category) => {
-            const slug = category.slug ?? slugify(category.name);
+            const slug = getCategorySlug(category);
             if (slug === "home") return null;
+            const active = activeSlug === slug;
 
             return (
               <Link
@@ -112,21 +132,27 @@ export function Topbar({ categories }: { categories: Category[] }) {
                 to="/category/$slug"
                 params={{ slug }}
                 onClick={() => setOpen(false)}
-                className="rounded-[12px] bg-ink-850 px-4 py-3 text-sm font-black text-[#d9dbe3]"
+                aria-current={active ? "page" : undefined}
+                className={cn(
+                  "rounded-[12px] px-4 py-3 text-sm font-black transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-pop",
+                  active
+                    ? "border border-cyan-pop bg-[#123550] text-cyan-pop"
+                    : "bg-ink-850 text-[#d9dbe3] hover:text-white",
+                )}
               >
                 {category.name}
               </Link>
             );
           })}
           <a
-            href="minecraft://?addExternalServer=MikArt|play.mikart.eu:25565"
-            className="col-span-2 inline-flex items-center justify-center gap-2 rounded-[12px] border border-orange-pop bg-[#302525] px-4 py-3 text-sm font-black text-orange-pop"
+            href={MINECRAFT_ADD_SERVER_URL}
+            className="col-span-2 inline-flex items-center justify-center gap-2 rounded-[12px] border border-orange-pop bg-[#302525] px-4 py-3 text-sm font-black text-orange-pop transition hover:bg-[#3a2a23] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-pop"
           >
             <PlayCircle size={16} className="fill-orange-pop" />
             Play Now
           </a>
         </nav>
-      )}
+      ) : null}
 
       <Dialog.Root open={accountOpen} onOpenChange={setAccountOpen}>
         <Dialog.Portal>
@@ -145,7 +171,11 @@ export function Topbar({ categories }: { categories: Category[] }) {
                 </Button>
               </Dialog.Close>
             </div>
-            <form onSubmit={connectAccount} className="mt-5 rounded-[14px] bg-ink-850 p-4">
+            <form
+              noValidate
+              onSubmit={connectAccount}
+              className="mt-5 rounded-[14px] bg-ink-850 p-4"
+            >
               <label htmlFor="minecraft-username" className="sr-only">
                 Minecraft username
               </label>
@@ -163,17 +193,21 @@ export function Topbar({ categories }: { categories: Category[] }) {
                 required
                 minLength={3}
                 maxLength={16}
-                pattern="[A-Za-z0-9_]{3,16}"
+                pattern={MINECRAFT_USERNAME_HTML_PATTERN}
                 aria-invalid={bedrockUsername || Boolean(usernameError)}
                 aria-describedby={
                   bedrockUsername || usernameError ? "minecraft-username-error" : undefined
                 }
-                className="min-h-12 w-full rounded-[12px] border border-transparent bg-ink-800 px-4 font-black text-white outline-none ring-[#42e95d]/0 transition placeholder:text-[#9da3b4] focus:ring-2"
+                className="min-h-12 w-full rounded-[12px] border border-transparent bg-ink-800 px-4 font-black text-white outline-none transition placeholder:text-[#9da3b4] focus:ring-2 focus:ring-[#42e95d]"
               />
               {bedrockUsername ? (
                 <BedrockUsernameNotice id="minecraft-username-error" />
               ) : usernameError ? (
-                <p id="minecraft-username-error" className="mt-2 text-xs font-bold text-[#ff7777]">
+                <p
+                  id="minecraft-username-error"
+                  role="alert"
+                  className="mt-2 text-xs font-bold text-[#ff7777]"
+                >
                   {usernameError}
                 </p>
               ) : null}

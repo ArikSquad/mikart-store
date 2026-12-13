@@ -1,17 +1,25 @@
-"use client";
-
-import { type SyntheticEvent, useEffect, useState } from "react";
+import { type SyntheticEvent, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { Minus, Plus, ShoppingBasket, Sparkles, Tag, TicketPercent, Trash2, X } from "lucide-react";
+import {
+  Gift,
+  Minus,
+  Plus,
+  ShoppingBasket,
+  Sparkles,
+  Tag,
+  TicketPercent,
+  Trash2,
+  X,
+} from "lucide-react";
+import { useCart } from "@/components/store/cart-provider";
 import { Button } from "@/components/ui/button";
 import { Image } from "@/components/ui/image";
-import { useCart } from "@/components/store/cart-provider";
 import { getMaxQuantity, type DiscountKind } from "@/lib/cart";
+import { FALLBACK_PRODUCT_IMAGE } from "@/lib/constants";
 import { getErrorMessage } from "@/lib/errors";
 import type { Basket } from "@/lib/types";
 import { formatMoney } from "@/lib/utils";
-
-const FALLBACK_PRODUCT_IMAGE = "/rank-vip.svg";
+import { isSafeHttpUrl } from "@/lib/validation";
 
 const DISCOUNT_OPTIONS = [
   { kind: "coupon", label: "coupon", icon: TicketPercent },
@@ -38,7 +46,7 @@ export function CartButton() {
     <button
       type="button"
       onClick={() => setDrawerOpen(true)}
-      className="inline-flex h-[60px] min-w-[124px] items-center justify-center gap-3 rounded-[16px] border-2 border-orange-pop bg-[#302525] px-5 text-orange-pop transition hover:bg-[#3a2a23]"
+      className="inline-flex h-[60px] min-w-[124px] items-center justify-center gap-3 rounded-[16px] border-2 border-orange-pop bg-[#302525] px-5 text-orange-pop transition hover:bg-[#3a2a23] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-pop"
       aria-label={`Open cart, ${label}`}
     >
       <ShoppingBasket size={17} strokeWidth={3} />
@@ -57,6 +65,7 @@ export function CartDrawer() {
     removeItem,
     updateQuantity,
     applyDiscount,
+    removeDiscount,
     checkout,
     pending,
     username,
@@ -66,16 +75,27 @@ export function CartDrawer() {
   const [code, setCode] = useState("");
   const [kind, setKind] = useState<DiscountKind>("coupon");
   const [message, setMessage] = useState<string | null>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!drawerOpen) return;
+
+    const previousFocus =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    closeButtonRef.current?.focus();
 
     const handleKeyDown = (event: KeyboardEvent): void => {
       if (event.key === "Escape") setDrawerOpen(false);
     };
 
     document.addEventListener("keydown", handleKeyDown);
-    return () => document.removeEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      document.body.style.overflow = previousOverflow;
+      previousFocus?.focus();
+    };
   }, [drawerOpen, setDrawerOpen]);
 
   async function runCartAction(action: () => Promise<void>): Promise<void> {
@@ -90,7 +110,7 @@ export function CartDrawer() {
   async function submitDiscount(event: SyntheticEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     const normalizedCode = code.trim();
-    if (!normalizedCode) return;
+    if (!normalizedCode || cart.packages.length === 0) return;
 
     await runCartAction(async () => {
       await applyDiscount(kind, normalizedCode);
@@ -102,10 +122,14 @@ export function CartDrawer() {
     await runCartAction(async () => {
       const result = await checkout();
       const checkoutUrl = result.auth_url ?? result.checkout_url;
-      if (!checkoutUrl) throw new Error("Checkout is currently unavailable.");
+      if (!isSafeHttpUrl(checkoutUrl)) {
+        throw new Error("Checkout is currently unavailable.");
+      }
       window.location.assign(checkoutUrl);
     });
   }
+
+  const hasItems = cart.packages.length > 0;
 
   return (
     <AnimatePresence>
@@ -136,6 +160,7 @@ export function CartDrawer() {
                 </h2>
               </div>
               <Button
+                ref={closeButtonRef}
                 type="button"
                 variant="ghost"
                 size="icon"
@@ -163,7 +188,7 @@ export function CartDrawer() {
                     {pending ? "Trying again…" : "Try again"}
                   </Button>
                 </div>
-              ) : cart.packages.length === 0 ? (
+              ) : !hasItems ? (
                 <div className="rounded-[16px] bg-ink-850 p-6 text-sm text-[#b9bdca]">
                   Your basket is empty.
                 </div>
@@ -172,11 +197,13 @@ export function CartDrawer() {
                   const quantity = line.in_basket.quantity;
                   const maxQuantity = getMaxQuantity(line);
                   const canManageQuantity = maxQuantity > 1;
+                  const giftRecipient = line.in_basket.gift_username;
+                  const lineKey = `${line.id}-${line.in_basket.gift_username_id ?? giftRecipient ?? "self"}`;
 
                   return (
                     <motion.div
                       layout
-                      key={line.id}
+                      key={lineKey}
                       className="flex gap-3 rounded-[16px] bg-ink-850 p-3"
                     >
                       <Image
@@ -191,11 +218,17 @@ export function CartDrawer() {
                         <p className="text-sm text-[#b9bdca]">
                           {quantity} x {formatMoney(line.in_basket.price, cart.currency)}
                         </p>
+                        {giftRecipient ? (
+                          <p className="mt-1 inline-flex items-center gap-1 text-xs font-bold text-orange-pop">
+                            <Gift size={12} aria-hidden="true" />
+                            Gift for {giftRecipient}
+                          </p>
+                        ) : null}
                         {canManageQuantity ? (
                           <div className="mt-2 inline-flex h-9 items-center rounded-[10px] bg-ink-900">
                             <button
                               type="button"
-                              className="grid h-9 w-9 place-items-center text-cyan-pop disabled:opacity-40"
+                              className="grid h-9 w-9 place-items-center rounded-l-[10px] text-cyan-pop focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-pop disabled:opacity-40"
                               disabled={pending || quantity <= 1}
                               onClick={() =>
                                 void runCartAction(() => updateQuantity(line.id, quantity - 1))
@@ -207,7 +240,7 @@ export function CartDrawer() {
                             <span className="w-10 text-center text-xs font-black">{quantity}</span>
                             <button
                               type="button"
-                              className="grid h-9 w-9 place-items-center text-cyan-pop disabled:opacity-40"
+                              className="grid h-9 w-9 place-items-center rounded-r-[10px] text-cyan-pop focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-pop disabled:opacity-40"
                               disabled={pending || quantity >= maxQuantity}
                               onClick={() =>
                                 void runCartAction(() => updateQuantity(line.id, quantity + 1))
@@ -222,7 +255,7 @@ export function CartDrawer() {
                       <button
                         type="button"
                         onClick={() => void runCartAction(() => removeItem(line.id))}
-                        className="grid h-10 w-10 place-items-center rounded-[10px] text-[#ff4545] hover:bg-[#342334] disabled:opacity-40"
+                        className="grid h-10 w-10 place-items-center rounded-[10px] text-[#ff4545] hover:bg-[#342334] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ff4545] disabled:opacity-40"
                         disabled={pending}
                         aria-label={`Remove ${line.name}`}
                       >
@@ -241,10 +274,10 @@ export function CartDrawer() {
                     key={optionKind}
                     type="button"
                     onClick={() => setKind(optionKind)}
-                    className={`grid h-10 place-items-center rounded-[10px] border text-xs font-black uppercase ${
+                    className={`grid h-10 place-items-center rounded-[10px] border text-xs font-black uppercase transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-pop ${
                       kind === optionKind
                         ? "border-cyan-pop bg-[#123550] text-cyan-pop"
-                        : "border-transparent bg-ink-900 text-[#9da3b4]"
+                        : "border-transparent bg-ink-900 text-[#9da3b4] hover:text-white"
                     }`}
                     aria-label={`${label} code`}
                     aria-pressed={kind === optionKind}
@@ -265,13 +298,13 @@ export function CartDrawer() {
                   onChange={(event) => setCode(event.target.value)}
                   placeholder="Code"
                   autoComplete="off"
-                  required
-                  className="min-w-0 flex-1 rounded-[12px] border border-[#373d53] bg-ink-900 px-3 text-sm font-bold outline-none ring-cyan-pop/0 transition focus:ring-2"
+                  disabled={!hasItems || Boolean(loadError)}
+                  className="min-w-0 flex-1 rounded-[12px] border border-[#373d53] bg-ink-900 px-3 text-sm font-bold outline-none transition focus:ring-2 focus:ring-cyan-pop disabled:opacity-50"
                 />
                 <Button
                   type="submit"
                   size="sm"
-                  disabled={pending || Boolean(loadError) || !code.trim()}
+                  disabled={pending || !hasItems || Boolean(loadError) || !code.trim()}
                 >
                   Apply
                 </Button>
@@ -291,7 +324,13 @@ export function CartDrawer() {
                 <span>Total</span>
                 <span>{formatMoney(cart.total_price, cart.currency)}</span>
               </div>
-              <AppliedCodes cart={cart} />
+              <AppliedCodes
+                cart={cart}
+                disabled={pending}
+                onRemove={(discountKind, discountCode) =>
+                  void runCartAction(() => removeDiscount(discountKind, discountCode))
+                }
+              />
             </div>
 
             {message ? (
@@ -300,10 +339,16 @@ export function CartDrawer() {
               </p>
             ) : null}
 
+            {!username && hasItems ? (
+              <p className="mt-4 text-xs font-bold text-[#c7cad6]">
+                Connect your Minecraft account to continue to checkout.
+              </p>
+            ) : null}
+
             <Button
               type="button"
               className="mt-5 w-full"
-              disabled={pending || Boolean(loadError) || !username || cart.packages.length === 0}
+              disabled={pending || Boolean(loadError) || !username || !hasItems}
               onClick={() => void startCheckout()}
             >
               <ShoppingBasket size={16} />
@@ -319,14 +364,52 @@ export function CartDrawer() {
   );
 }
 
-function AppliedCodes({ cart }: { cart: Basket }) {
-  const codes = [
-    ...cart.coupons.map((item) => item.coupon_code),
-    ...cart.giftcards.map((item) => item.card_number),
-    cart.creator_code,
-  ].filter(Boolean);
+type AppliedCodesProps = {
+  cart: Basket;
+  disabled: boolean;
+  onRemove: (kind: DiscountKind, code?: string) => void;
+};
 
-  return codes.length > 0 ? (
-    <p className="pt-2 text-xs font-bold text-cyan-pop">{codes.join(", ")}</p>
-  ) : null;
+function AppliedCodes({ cart, disabled, onRemove }: AppliedCodesProps) {
+  const entries: { kind: DiscountKind; label: string; code: string }[] = [
+    ...cart.coupons.map((item) => ({
+      kind: "coupon" as const,
+      label: "Coupon",
+      code: item.coupon_code,
+    })),
+    ...cart.giftcards.map((item) => ({
+      kind: "giftcard" as const,
+      label: "Gift card",
+      code: item.card_number,
+    })),
+    ...(cart.creator_code
+      ? [{ kind: "creator" as const, label: "Creator", code: cart.creator_code }]
+      : []),
+  ];
+
+  if (entries.length === 0) return null;
+
+  return (
+    <div className="flex flex-wrap gap-2 pt-2">
+      {entries.map((entry) => (
+        <span
+          key={`${entry.kind}-${entry.code}`}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-[#123550] px-2.5 py-1 text-xs font-bold text-cyan-pop"
+        >
+          <span>
+            {entry.label}: {entry.code}
+          </span>
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => onRemove(entry.kind, entry.code)}
+            aria-label={`Remove ${entry.label.toLowerCase()} ${entry.code}`}
+            className="rounded p-0.5 transition hover:bg-cyan-pop/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-pop disabled:opacity-40"
+          >
+            <X size={12} />
+          </button>
+        </span>
+      ))}
+    </div>
+  );
 }

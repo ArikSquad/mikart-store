@@ -1,10 +1,17 @@
-import type { Basket, UserLimit } from "@/lib/types";
+import type { Basket, BasketPackage, Package, PackageQuote, UserLimit } from "@/lib/types";
 
 export const MAX_CART_QUANTITY = 64;
 export const EMPTY_BASKET_CURRENCY = "EUR";
 
 export const DISCOUNT_KINDS = ["coupon", "giftcard", "creator"] as const;
 export type DiscountKind = (typeof DISCOUNT_KINDS)[number];
+
+export type PackagePricing = {
+  price: number;
+  currency: string;
+  total: number | undefined;
+  regularPrice: number | undefined;
+};
 
 type QuantityLimitedItem = {
   disable_quantity?: boolean | undefined;
@@ -27,6 +34,53 @@ export function getUserLimit(value: UserLimit | undefined): number | undefined {
   return typeof limit === "number" && Number.isSafeInteger(limit) && limit > 0 ? limit : undefined;
 }
 
+export function getPackagePricing(
+  product: Package,
+  quote: PackageQuote | undefined,
+  personalLine: BasketPackage | undefined,
+  cartCurrency: string,
+): PackagePricing {
+  if (personalLine) {
+    return {
+      price: personalLine.in_basket.price,
+      currency: cartCurrency,
+      total: undefined,
+      regularPrice:
+        cartCurrency === product.currency && personalLine.in_basket.price < product.base_price
+          ? product.base_price
+          : undefined,
+    };
+  }
+
+  if (quote?.available) {
+    return {
+      price: quote.price,
+      currency: quote.currency,
+      total: quote.total,
+      regularPrice:
+        quote.currency === product.currency && quote.price < product.base_price
+          ? product.base_price
+          : undefined,
+    };
+  }
+
+  const discountedCatalogPrice = Math.max(
+    0,
+    Number((product.base_price - product.discount).toFixed(2)),
+  );
+  const hasCatalogDiscount =
+    Number.isFinite(product.discount) &&
+    product.discount > 0 &&
+    discountedCatalogPrice < product.base_price;
+
+  return {
+    price: hasCatalogDiscount ? discountedCatalogPrice : product.base_price,
+    currency: product.currency,
+    total: product.total_price,
+    regularPrice: hasCatalogDiscount ? product.base_price : undefined,
+  };
+}
+
 export function createEmptyBasket(): Basket {
   return {
     ident: "",
@@ -41,13 +95,13 @@ export function createEmptyBasket(): Basket {
     complete_auto_redirect: false,
     coupons: [],
     giftcards: [],
-    creator_code: "",
+    creator_code: null,
     base_price: 0,
     sales_tax: 0,
     total_price: 0,
     email: null,
     currency: EMPTY_BASKET_CURRENCY,
     packages: [],
-    links: { checkout: "" },
+    links: {},
   };
 }

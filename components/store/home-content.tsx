@@ -1,11 +1,12 @@
 import { ShieldAlert, UserCheck } from "lucide-react";
+import { SERVER_HOST, STORE_NAME } from "@/lib/constants";
 
 export function HomeContent() {
   return (
     <div className="space-y-6">
       <section className="rounded-[14px] bg-ink-900 p-6 md:p-8">
         <p className="text-sm font-black uppercase text-cyan-pop">Welcome to</p>
-        <h1 className="mt-1 text-4xl font-black tracking-normal">MikArt Europe Store</h1>
+        <h1 className="mt-1 text-4xl font-black tracking-normal">{STORE_NAME}</h1>
         <p className="mt-7 max-w-[880px] leading-7 text-[#c7cad6]">
           Welcome to our store, where you can find upgrades to support the server. We truly
           appreciate your help.
@@ -17,7 +18,9 @@ export function HomeContent() {
         </p>
         <p className="mt-4 text-[#c7cad6]">
           Join the Minecraft server using the IP{" "}
-          <span className="rounded-[6px] bg-[#123550] px-2 py-1 text-cyan-pop">play.mikart.eu</span>
+          <span className="rounded-[6px] bg-[#123550] px-2 py-1 font-mono text-cyan-pop">
+            {SERVER_HOST}
+          </span>
         </p>
       </section>
 

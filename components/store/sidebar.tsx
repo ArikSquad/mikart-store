@@ -1,5 +1,3 @@
-"use client";
-
 import { Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import {
@@ -17,24 +15,27 @@ import {
 } from "lucide-react";
 import { RichHtml } from "@/components/store/rich-html";
 import { Image } from "@/components/ui/image";
-import { isMinecraftServerStatus } from "@/lib/guards";
-import type { Category, MinecraftServerStatus, Module } from "@/lib/types";
-import { cn, formatMoney, slugify } from "@/lib/utils";
+import { MC_HEADS_BASE_URL, MINECRAFT_ADD_SERVER_URL } from "@/lib/constants";
 import { getServerStatusServer } from "@/lib/server-functions";
+import type { Category, MinecraftServerStatus, Module } from "@/lib/types";
+import { cn, formatMoney, getCategorySlug } from "@/lib/utils";
 
-export function Sidebar({
-  categories,
-  modules,
-  activeSlug,
-}: {
+type SidebarProps = {
   categories: Category[];
   modules: Module[];
+  currency: string;
   activeSlug: string;
-}) {
+};
+
+export function Sidebar({ categories, modules, currency, activeSlug }: SidebarProps) {
   return (
     <aside className="hidden h-fit w-[392px] shrink-0 rounded-none bg-ink-900 px-6 py-8 lg:block lg:rounded-[18px] xl:px-8">
       <ServerButton />
-      <Link to="/" className="mx-auto mt-8 block h-[250px] w-[250px]" aria-label="MikArt home">
+      <Link
+        to="/"
+        className="mx-auto mt-8 block h-[250px] w-[250px] rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-pop"
+        aria-label="MikArt home"
+      >
         <Image
           src="/logo.png"
           alt="MikArt"
@@ -44,11 +45,12 @@ export function Sidebar({
         />
       </Link>
 
-      <nav className="mt-6 space-y-2">
+      <nav className="mt-6 space-y-2" aria-label="Store categories">
         <Link
           to="/"
+          aria-current={activeSlug === "home" ? "page" : undefined}
           className={cn(
-            "flex h-[60px] items-center gap-5 rounded-[14px] px-6 text-[15px] font-black transition",
+            "flex h-[60px] items-center gap-5 rounded-[14px] px-6 text-[15px] font-black transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-pop",
             activeSlug === "home"
               ? "border-2 border-cyan-pop bg-[#123550] text-cyan-pop"
               : "text-[#d9dbe3] hover:bg-ink-850 hover:text-white",
@@ -62,7 +64,9 @@ export function Sidebar({
           Home
         </Link>
         {categories.map((category) => {
-          const slug = category.slug ?? slugify(category.name);
+          const slug = getCategorySlug(category);
+          if (slug === "home") return null;
+
           const Icon = slug.includes("crate") ? Box : slug.includes("rank") ? Crown : Newspaper;
           const active = activeSlug === slug;
           return (
@@ -70,8 +74,9 @@ export function Sidebar({
               key={category.id}
               to="/category/$slug"
               params={{ slug }}
+              aria-current={active ? "page" : undefined}
               className={cn(
-                "flex h-[60px] items-center gap-5 rounded-[14px] px-6 text-[15px] font-black transition",
+                "flex h-[60px] items-center gap-5 rounded-[14px] px-6 text-[15px] font-black transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-pop",
                 active
                   ? "border-2 border-cyan-pop bg-[#123550] text-cyan-pop"
                   : "text-[#d9dbe3] hover:bg-ink-850 hover:text-white",
@@ -90,15 +95,16 @@ export function Sidebar({
 
       <div className="mt-8 space-y-6">
         {modules.map((module) => (
-          <SidebarModuleCard key={module.id} module={module} />
+          <SidebarModuleCard key={module.id} module={module} currency={currency} />
         ))}
       </div>
     </aside>
   );
 }
 
-function SidebarModuleCard({ module }: { module: Module }) {
+function SidebarModuleCard({ module, currency }: { module: Module; currency: string }) {
   if (module.type === "top_customer") {
+    const avatarId = encodeURIComponent(module.data.username_id || module.data.username);
     return (
       <section className="rounded-[14px] bg-ink-800 p-6">
         <h2 className="flex items-center gap-3 text-xl font-black">
@@ -108,7 +114,7 @@ function SidebarModuleCard({ module }: { module: Module }) {
         <div className="mt-4 flex items-center gap-4">
           <div className="grid h-[136px] w-20 place-items-center overflow-hidden rounded-[12px] bg-ink-950">
             <Image
-              src={`https://mc-heads.net/body/${encodeURIComponent(module.data.username_id || module.data.username)}/96`}
+              src={`${MC_HEADS_BASE_URL}/body/${avatarId}/96`}
               alt=""
               width={80}
               height={112}
@@ -118,8 +124,8 @@ function SidebarModuleCard({ module }: { module: Module }) {
           <div className="min-w-0">
             <p className="truncate text-lg font-black">{module.data.username}</p>
             <p className="text-[15px] text-[#c3c6d2]">
-              {module.data.total
-                ? `Paid ${module.data.total} this year.`
+              {module.data.total !== undefined && module.data.total > 0
+                ? `Paid ${formatMoney(module.data.total, currency)} this year.`
                 : "Paid the most this year."}
             </p>
           </div>
@@ -129,47 +135,54 @@ function SidebarModuleCard({ module }: { module: Module }) {
   }
 
   if (module.type === "recent_payments") {
-    const payments = module.data.payments;
+    const payments = module.data.payments.slice(0, 5);
     return (
       <section className="rounded-[14px] bg-ink-800 p-6">
         <h2 className="flex items-center gap-3 text-xl font-black">
           <Users size={24} />
           {module.data.header}
         </h2>
-        <div className="mt-4 flex gap-2">
-          {payments.slice(0, 5).map((payment, index) => (
-            <div
-              key={`${payment.username_id}-${payment.username}-${payment.created_at ?? "payment"}-${index}`}
-              className="group relative"
-            >
-              <Image
-                src={`https://mc-heads.net/avatar/${encodeURIComponent(payment.username_id || payment.username)}/48`}
-                alt={payment.username}
-                width={40}
-                height={40}
-                className="h-10 w-10 rounded-[8px] bg-ink-950 transition group-hover:-translate-y-1 group-hover:rotate-[-5deg]"
-              />
-              <div className="pointer-events-none absolute bottom-[52px] left-1/2 z-20 hidden min-w-[230px] -translate-x-1/2 items-center gap-3 rounded-[12px] bg-ink-900 p-3 shadow-2xl group-hover:flex">
-                <Image
-                  src={`https://mc-heads.net/avatar/${encodeURIComponent(payment.username_id || payment.username)}/48`}
-                  alt=""
-                  width={40}
-                  height={40}
-                  className="h-10 w-10 rounded-[8px]"
-                />
-                <div className="min-w-0">
-                  <p className="truncate font-black">{payment.username}</p>
-                  {payment.price ? (
-                    <p className="text-xs text-[#aeb3c4]">
-                      {formatMoney(payment.price, payment.currency ?? undefined)}
-                    </p>
-                  ) : null}
+        {payments.length === 0 ? (
+          <p className="mt-3 text-sm text-[#c3c6d2]">No recent payments yet.</p>
+        ) : (
+          <div className="mt-4 flex gap-2">
+            {payments.map((payment, index) => {
+              const avatarId = encodeURIComponent(payment.username_id || payment.username);
+              const avatarUrl = `${MC_HEADS_BASE_URL}/avatar/${avatarId}/48`;
+              return (
+                <div
+                  key={`${payment.username_id}-${payment.username}-${payment.created_at ?? "payment"}-${index}`}
+                  className="group relative"
+                >
+                  <Image
+                    src={avatarUrl}
+                    alt={payment.username}
+                    width={40}
+                    height={40}
+                    className="h-10 w-10 rounded-[8px] bg-ink-950 transition group-hover:-translate-y-1 group-hover:rotate-[-5deg]"
+                  />
+                  <div className="pointer-events-none absolute bottom-[52px] left-1/2 z-20 hidden min-w-[230px] -translate-x-1/2 items-center gap-3 rounded-[12px] bg-ink-900 p-3 shadow-2xl group-hover:flex">
+                    <Image
+                      src={avatarUrl}
+                      alt=""
+                      width={40}
+                      height={40}
+                      className="h-10 w-10 rounded-[8px]"
+                    />
+                    <div className="min-w-0">
+                      <p className="truncate font-black">{payment.username}</p>
+                      {payment.price != null ? (
+                        <p className="text-xs text-[#aeb3c4]">
+                          {formatMoney(payment.price, payment.currency ?? currency)}
+                        </p>
+                      ) : null}
+                    </div>
+                  </div>
                 </div>
-              </div>
-            </div>
-          ))}
-          <div className="h-10 w-10 rounded-[8px] bg-ink-950" />
-        </div>
+              );
+            })}
+          </div>
+        )}
       </section>
     );
   }
@@ -257,6 +270,7 @@ function GoalModule({
   const percent = Number.isFinite(module.data.percentage)
     ? Math.min(100, Math.max(0, module.data.percentage))
     : 0;
+  const displayPercent = Math.round(percent * 10) / 10;
 
   return (
     <section className="rounded-[14px] bg-ink-800 p-6">
@@ -265,9 +279,16 @@ function GoalModule({
         {module.data.header}
       </h2>
       <div className="mt-4 h-3 overflow-hidden rounded-full bg-ink-950">
-        <div className="h-full rounded-full bg-cyan-pop" style={{ width: `${percent}%` }} />
+        <div
+          className={cn(
+            "h-full rounded-full bg-cyan-pop",
+            module.data.bar_style === "striped" && "goal-bar-striped",
+            module.data.bar_style === "striped" && module.data.bar_animated && "goal-bar-animated",
+          )}
+          style={{ width: `${percent}%` }}
+        />
       </div>
-      <p className="mt-2 text-sm font-black text-cyan-pop">{percent}% complete</p>
+      <p className="mt-2 text-sm font-black text-cyan-pop">{displayPercent}% complete</p>
     </section>
   );
 }
@@ -276,22 +297,25 @@ function ServerButton() {
   const [status, setStatus] = useState<MinecraftServerStatus | null>(null);
 
   useEffect(() => {
-    const controller = new AbortController();
+    let active = true;
 
     async function loadStatus(): Promise<void> {
       try {
         const payload = await getServerStatusServer();
-        if (!isMinecraftServerStatus(payload)) throw new Error("Invalid server status response");
-        if (!controller.signal.aborted) setStatus(payload);
+        if (active) setStatus(payload);
       } catch {
-        if (!controller.signal.aborted) setStatus({ online: false, players: 0 });
+        if (active) setStatus({ online: false, players: 0 });
       }
     }
 
     void loadStatus();
-    const interval = window.setInterval(() => void loadStatus(), 30000);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void loadStatus();
+      }
+    }, 30_000);
     return () => {
-      controller.abort();
+      active = false;
       window.clearInterval(interval);
     };
   }, []);
@@ -301,8 +325,8 @@ function ServerButton() {
 
   return (
     <a
-      href="minecraft://?addExternalServer=MikArt|play.mikart.eu:25565"
-      className="mx-auto flex h-[70px] max-w-[345px] flex-col items-center justify-center rounded-[16px] border-2 border-orange-pop bg-[#302525] text-orange-pop"
+      href={MINECRAFT_ADD_SERVER_URL}
+      className="mx-auto flex h-[70px] max-w-[345px] flex-col items-center justify-center rounded-[16px] border-2 border-orange-pop bg-[#302525] text-orange-pop transition hover:bg-[#3a2a23] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-pop"
     >
       <span className="inline-flex items-center gap-2 text-[15px] font-black">
         <PlayCircle size={17} className="fill-orange-pop" />
