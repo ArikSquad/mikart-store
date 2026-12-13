@@ -40,19 +40,7 @@ export function getPackagePricing(
   personalLine: BasketPackage | undefined,
   cartCurrency: string,
 ): PackagePricing {
-  if (personalLine) {
-    return {
-      price: personalLine.in_basket.price,
-      currency: cartCurrency,
-      total: undefined,
-      regularPrice:
-        cartCurrency === product.currency && personalLine.in_basket.price < product.base_price
-          ? product.base_price
-          : undefined,
-    };
-  }
-
-  if (quote?.available) {
+  if (!personalLine && quote?.available) {
     return {
       price: quote.price,
       currency: quote.currency,
@@ -73,8 +61,26 @@ export function getPackagePricing(
     product.discount > 0 &&
     discountedCatalogPrice < product.base_price;
 
+  const catalogPrice = hasCatalogDiscount ? discountedCatalogPrice : product.base_price;
+
+  if (personalLine) {
+    const price = personalLine.in_basket.price;
+    const matchesQuote =
+      quote?.available && quote.currency === cartCurrency && quote.price === price;
+    const matchesCatalog = cartCurrency === product.currency && catalogPrice === price;
+    return {
+      price,
+      currency: cartCurrency,
+      total: matchesQuote ? quote.total : matchesCatalog ? product.total_price : undefined,
+      regularPrice:
+        cartCurrency === product.currency && personalLine.in_basket.price < product.base_price
+          ? product.base_price
+          : undefined,
+    };
+  }
+
   return {
-    price: hasCatalogDiscount ? discountedCatalogPrice : product.base_price,
+    price: catalogPrice,
     currency: product.currency,
     total: product.total_price,
     regularPrice: hasCatalogDiscount ? product.base_price : undefined,

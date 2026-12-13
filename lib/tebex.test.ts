@@ -174,7 +174,7 @@ describe("Tebex storefront and basket flows", () => {
     }
   });
 
-  test("omits ip_address from createBasket for local loopback IPs", async () => {
+  test("includes the required ip_address in authenticated loopback basket requests", async () => {
     let capturedBody: Record<string, unknown> | undefined;
     process.env.TEBEX_PUBLIC_TOKEN = "test-public-token";
     process.env.TEBEX_PRIVATE_KEY = "test-private-key";
@@ -186,7 +186,7 @@ describe("Tebex storefront and basket flows", () => {
 
     await createBasket({ ipAddress: "127.0.0.1", origin: basketContext.origin }, "Notch");
     assert.ok(capturedBody);
-    assert.equal("ip_address" in capturedBody, false);
+    assert.equal(capturedBody.ip_address, "127.0.0.1");
   });
 
   test("fetches and caches storefront tax pricing per shopper IP", async () => {

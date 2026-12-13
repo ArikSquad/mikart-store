@@ -355,7 +355,8 @@ export function CartDrawer() {
               Checkout
             </Button>
             <p className="mt-3 text-xs text-[#858b9d]">
-              Sales are final and non-refundable. Estimated sales tax is confirmed at checkout.
+              Sales are final and non-refundable. Tebex shows your final total, including applicable
+              tax, before you pay.
             </p>
           </motion.aside>
         </motion.div>

@@ -1,4 +1,5 @@
-import { ShieldAlert, UserCheck } from "lucide-react";
+import { Link } from "@tanstack/react-router";
+import { FileText, ShieldAlert, UserCheck } from "lucide-react";
 import { SERVER_HOST, STORE_NAME } from "@/lib/constants";
 
 export function HomeContent() {
@@ -25,29 +26,43 @@ export function HomeContent() {
       </section>
 
       <div className="grid gap-6 lg:grid-cols-2">
-        <section className="rounded-[14px] bg-ink-900 p-6">
+        <section className="flex flex-col rounded-[14px] bg-ink-900 p-6">
           <h2 className="flex items-center gap-3 text-xl font-black text-[#ff3838]">
             <ShieldAlert size={22} className="fill-[#ff3838]/20" />
             Refund Policy
           </h2>
-          <p className="mt-4 leading-6 text-[#c7cad6]">
+          <p className="mt-4 mb-6 leading-6 text-[#c7cad6]">
             All payments are <strong className="text-white">final</strong> and{" "}
             <strong className="text-white">non-refundable</strong>. Attempting a chargeback or
             opening a PayPal dispute will result in permanent and irreversible banishment from all
             of our servers, and other stores.
           </p>
+          <Link
+            to="/terms"
+            className="mt-auto flex min-h-12 items-center justify-center gap-2 rounded-2xl border-2 border-current bg-[#ff3838]/10 px-4 font-bold text-[#ff3838] transition hover:bg-[#ff3838]/20 focus-visible:outline-2 focus-visible:outline-offset-2"
+          >
+            <FileText size={16} aria-hidden="true" />
+            Terms &amp; Conditions
+          </Link>
         </section>
 
-        <section className="rounded-[14px] bg-ink-900 p-6">
+        <section className="flex flex-col rounded-[14px] bg-ink-900 p-6">
           <h2 className="flex items-center gap-3 text-xl font-black text-cyan-pop">
             <UserCheck size={22} className="fill-cyan-pop/20" />
             Privacy Policy
           </h2>
-          <p className="mt-4 leading-6 text-[#c7cad6]">
-            All information that is required on this webstore is not shared with any other third
-            parties and is <strong className="text-white">stored securely</strong>. All payments are
-            processed via SSL enabled gateways and ensure that your payment details are secure.
+          <p className="mt-4 mb-6 leading-6 text-[#c7cad6]">
+            Your browser remembers your Minecraft username and basket for your next visit. Tebex
+            handles checkout and payments over a{" "}
+            <strong className="text-white">secure, encrypted connection</strong>.
           </p>
+          <Link
+            to="/terms/privacy"
+            className="mt-auto flex min-h-12 items-center justify-center gap-2 rounded-2xl border-2 border-current bg-cyan-pop/10 px-4 font-bold text-cyan-pop transition hover:bg-cyan-pop/20 focus-visible:outline-2 focus-visible:outline-offset-2"
+          >
+            <FileText size={16} aria-hidden="true" />
+            Privacy Policy
+          </Link>
         </section>
       </div>
     </div>

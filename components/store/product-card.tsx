@@ -252,13 +252,15 @@ type PriceDisplayProps = {
 };
 
 function PriceDisplay({ price, currency, total, regularPrice }: PriceDisplayProps) {
-  const currentPrice = formatMoney(price, currency);
+  const currentPrice = formatMoney(total ?? price, currency);
   const usualPrice = regularPrice === undefined ? undefined : formatMoney(regularPrice, currency);
   const savings =
-    regularPrice !== undefined && regularPrice > price && usualPrice !== currentPrice
+    total === price &&
+    regularPrice !== undefined &&
+    regularPrice > price &&
+    usualPrice !== currentPrice
       ? formatMoney(regularPrice - price, currency)
       : undefined;
-  const taxInclusivePrice = total !== undefined && total > price ? total : undefined;
 
   return (
     <div className="mt-4 space-y-1">
@@ -276,9 +278,9 @@ function PriceDisplay({ price, currency, total, regularPrice }: PriceDisplayProp
           Regular price <del>{usualPrice}</del>
         </p>
       ) : null}
-      {taxInclusivePrice !== undefined ? (
+      {total === undefined ? (
         <p className="text-xs font-bold text-[#9fa4b3]">
-          {formatMoney(taxInclusivePrice, currency)} including sales tax / VAT
+          Price before tax. Tebex shows your final total before you pay.
         </p>
       ) : null}
     </div>

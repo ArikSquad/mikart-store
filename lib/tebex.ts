@@ -548,7 +548,7 @@ export async function createBasket(
       complete_url: `${siteOrigin}/thank-you`,
       cancel_url: siteOrigin,
       complete_auto_redirect: true,
-      ...(isRoutablePublicIp(ipAddress) ? { ip_address: ipAddress } : {}),
+      ip_address: ipAddress,
       ...(normalizedUsername ? { username: normalizedUsername } : {}),
     }),
   });
